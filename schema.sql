@@ -10,3 +10,21 @@ CREATE TABLE IF NOT EXISTS seen (
   at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS seen_at ON seen (at);
+CREATE TABLE IF NOT EXISTS leads (
+  phone TEXT PRIMARY KEY,
+  nombre_wa TEXT,
+  etapa TEXT NOT NULL, -- Curioso, Lead, MQL, SQL o No aplica
+  tipo TEXT,
+  servicio TEXT,
+  empresa TEXT,
+  presupuesto TEXT,
+  fecha TEXT,
+  pidio_persona INTEGER NOT NULL DEFAULT 0,
+  creado_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS estado (
+  clave TEXT PRIMARY KEY,
+  valor TEXT NOT NULL,
+  at INTEGER NOT NULL
+);

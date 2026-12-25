@@ -1,6 +1,6 @@
 {
   "name": "sandro-whatsapp",
-  "version": "2.0.0",
+  "version": "3.0.0",
   "description": "Bot de WhatsApp de Altera Studio que responde siguiendo el Contact Guide (Cloudflare Workers)",
   "type": "module",
   "private": true,

@@ -11,13 +11,14 @@ enabled = true
 PHONE_NUMBER_ID = "1061453173707668"
 SHEET_ID = "1zCXwmkEySkWZCtQ6N12eOVEpWDuu-nGoBHFKsZAFrSE"
 SHEET_NAME = "Sheet1"
-HANDOFF_HOURS = "12"
+HANDOFF_HOURS = "2"
 GRAPH_VERSION = "v23.0"
 
-# Memoria de conversaciones. Wrangler crea la base "sandro-db" sola en el primer deploy.
+# Memoria de conversaciones y leads.
 [[d1_databases]]
 binding = "DB"
 database_name = "sandro-db"
+database_id = "c1a0e629-abf1-41cd-8b7e-f326a6957499"
 
 # Secretos (NO van aquí). Se guardan en Cloudflare → Worker → Settings → Variables and Secrets:
 #   VERIFY_TOKEN, WHATSAPP_TOKEN, APP_SECRET, ANTHROPIC_API_KEY (opcional)
