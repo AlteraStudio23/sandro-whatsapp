@@ -8,8 +8,8 @@ Corre en **Cloudflare Workers** (plan gratuito, no se duerme) y guarda conversac
 1. **Claude** (con `ANTHROPIC_API_KEY`) platica con el cliente y pide 4 datos, uno por uno: servicio, empresa, presupuesto y fecha.
    Nunca da precios; el código bloquea montos y links que no correspondan.
    Con los 4 datos agradece y se calla `HANDOFF_HOURS` horas para que siga una persona.
-2. **Palabras clave** de la hoja [AlteraBotConfig](https://docs.google.com/spreadsheets/d/1zCXwmkEySkWZCtQ6N12eOVEpWDuu-nGoBHFKsZAFrSE) (pestaña `Sheet1`), solo si Claude falla.
-   Usa filas con `STATUS = ON` y `TYPE` distinto de `manual`. Los cambios se toman en máximo 5 minutos.
+2. **Preguntas fijas**: si Claude falla (clave, saldo o conexión), hace las mismas 4 preguntas con textos incluidos en el código, en español o inglés.
+   La hoja [AlteraBotConfig](https://docs.google.com/spreadsheets/d/1zCXwmkEySkWZCtQ6N12eOVEpWDuu-nGoBHFKsZAFrSE) solo se usa para respuestas propias (con un `INTENT` distinto a los del embudo) cuando el mensaje es exactamente esa palabra.
 3. **Pasa a una persona** cuando el cliente la pide, tiene una queja, manda audio o imagen, o es proveedor.
 
 Etapas en la tabla `leads`: Curioso (sin datos), Lead (1 a 3), MQL (los 4), SQL (los 4 y pidió persona o llamada).
@@ -24,7 +24,7 @@ El link del formulario se cambia con la variable opcional `FORM_URL`.
    - `VERIFY_TOKEN`: una frase larga aleatoria (la misma va en Meta).
    - `WHATSAPP_TOKEN`: token de usuario del sistema de Meta, solo con la app y la cuenta de WhatsApp de Altera.
    - `APP_SECRET`: App Dashboard de Meta → Configuración → Básica → Clave secreta de la app.
-   - `ANTHROPIC_API_KEY`: sin ella solo responde con palabras clave. Ponle un tope de gasto mensual.
+   - `ANTHROPIC_API_KEY`: sin ella usa las preguntas fijas. Ponle un tope de gasto mensual.
 3. Abre `https://sandro-whatsapp.<tu-subdominio>.workers.dev/health`. Debe decir `"ok": true`, `"memory": "d1"` y `"claude": "clave válida"`.
 4. En Meta, configura el webhook de la app:
    - URL de callback: `https://sandro-whatsapp.<tu-subdominio>.workers.dev/webhook`

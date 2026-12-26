@@ -1,48 +1,53 @@
 // Sandro · WhatsApp de Altera Studio · v3 (25/12/2026)
 // Qué cambia contra v2:
 // - Califica en el chat con 4 preguntas (servicio, empresa, presupuesto, fecha) y guarda el resultado en la tabla `leads`.
+// - Si Claude no responde, hace las mismas 4 preguntas con textos fijos (3.1).
 // - Corrige el error que apagaba a Claude cuando la conversación pasaba de 11 mensajes.
 // - "persona", "humano" y "asesor" siempre funcionan, aunque no estén en la hoja.
 // - /health prueba la clave de Anthropic de verdad y muestra el último error.
 // Usa las mismas variables, secretos y base D1 que v2. Opcional: FORM_URL (link del formulario).
 
-const VERSION = 3;
+const VERSION = 3.1;
 const FORM_DEFAULT = "wealtera.com/quote";
 const CAMPOS = ["servicio", "empresa", "presupuesto", "fecha"];
 const formUrl = (env) => env.FORM_URL || FORM_DEFAULT;
 
 // ---------- Textos fijos (se usan cuando Claude no responde) ----------
-const textos = (form) => ({
-  primer_contacto: `¡Hola, ¿cómo estás? 🤍 Muchas gracias por tu interés en nuestro trabajo. En Altera Studio nos especializamos en *Branding, Diseño Web y Diseño de Producto*.
-
-Para conocer los detalles de tu proyecto, cuéntanos sobre él y lo que tienes en mente a través de este formulario: ${form}
-
-Si prefieres hablar con una persona del equipo, escríbenos "persona".`,
-  cotizacion: `¡Claro! Cada proyecto tiene necesidades y alcances diferentes, así que primero necesitamos conocer un poco más sobre el tuyo.
-
-Compártenos los detalles aquí: ${form}
-
-Si prefieres hablar con una persona del equipo, escríbenos "persona".`,
-  orientar: `¡Gracias por contarnos! 🤍 Para darte una respuesta precisa sobre tu proyecto, compártenos los detalles en nuestro formulario: ${form}
-
-Si prefieres hablar con una persona del equipo, escríbenos "persona".`,
-  no_interesado: `¡No te preocupes! Si más adelante tus necesidades cambian, estaremos encantados de volver a platicarlo contigo. Muchas gracias por considerar a Altera Studio.`,
-  gracias: `¡Con gusto! 🤍 Aquí seguimos para lo que necesites.`,
-  humano: `Perfecto, te contacto con una persona del equipo 👤`,
-  humano_en: `Perfect, I'll connect you with someone from our team 👤`,
-  no_texto: `¡Gracias por tu mensaje! 🤍 Por ahora solo puedo leer texto; una persona del equipo lo revisa.`
-});
-
-const reglasIncluidas = (T) => [
-  [["hola", "buenas", "servicios", "información", "proyecto"], T.primer_contacto, "primer_contacto", 3],
-  [["precio", "precios", "costos", "costo", "cotizar", "cotización", "cuánto cuesta"], T.cotizacion, "cotizacion_sin_formulario", 2],
-  [["no me interesa", "no gracias", "por ahora no", "muy caro"], T.no_interesado, "no_interesado", 1],
-  [["gracias", "muchas gracias", "mil gracias"], T.gracias, "gracias", 4]
-].flatMap(([claves, response, intent, priority]) => claves.map((keyword) => ({ keyword, response, intent, priority })));
+const TEXTOS = {
+  es: {
+    saludo: `¡Hola! 🤍 Soy Sandro, el asistente de Altera Studio. Hacemos *Branding, Diseño Web y Diseño de Producto*. Te hago unas preguntas cortas para entender tu proyecto; si prefieres hablar con alguien del equipo, escribe "persona".`,
+    servicio: `¿Qué necesitas: branding, página web, diseño de producto u otra cosa?`,
+    empresa: `¿Cómo se llama tu empresa, marca o proyecto?`,
+    presupuesto: `¿Qué presupuesto tienes pensado? Si todavía no lo sabes, escribe "por definir".`,
+    fecha: `¿Para cuándo lo necesitas?`,
+    gracias_dato: `¡Gracias!`,
+    precio: `El costo depende del alcance de cada proyecto, por eso el equipo prepara una propuesta a tu medida.`,
+    duda: `Buena pregunta, el equipo te la responde por aquí.`,
+    cierre: `¡Muchas gracias! 🤍 Ya tengo lo necesario. Una persona del equipo revisa tu proyecto y te escribe por este mismo chat.`,
+    humano: `Perfecto, te contacto con una persona del equipo 👤`,
+    no_interesado: `¡No te preocupes! Si más adelante tus necesidades cambian, estaremos encantados de volver a platicarlo contigo. Muchas gracias por considerar a Altera Studio.`,
+    de_nada: `¡Con gusto! 🤍`,
+    no_texto: `¡Gracias por tu mensaje! 🤍 Por ahora solo puedo leer texto; una persona del equipo lo revisa.`
+  },
+  en: {
+    saludo: `Hi! 🤍 I'm Sandro, Altera Studio's assistant. We do *Branding, Web Design and Product Design*. I'll ask you a few short questions about your project; if you'd rather talk to someone on the team, type "person".`,
+    servicio: `What do you need: branding, a website, product design or something else?`,
+    empresa: `What's the name of your company, brand or project?`,
+    presupuesto: `What budget do you have in mind? If you don't know yet, just type "not sure".`,
+    fecha: `When do you need it by?`,
+    gracias_dato: `Thank you!`,
+    precio: `The cost depends on the scope of each project, so the team prepares a tailored proposal.`,
+    duda: `Good question, the team will answer it here.`,
+    cierre: `Thank you so much! 🤍 I have what I need. Someone from the team will review your project and write to you in this chat.`,
+    humano: `Perfect, I'll connect you with someone from our team 👤`,
+    no_interesado: `No worries! If your needs change later on, we'd be happy to talk again. Thank you for considering Altera Studio.`,
+    de_nada: `You're welcome! 🤍`,
+    no_texto: `Thank you for your message! 🤍 I can only read text for now; someone from the team will review it.`
+  }
+};
 
 // ---------- Palabras clave ----------
 const norm = (s) => s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
-const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 // El cliente escribió solo la palabra: se pasa a una persona sin preguntarle a Claude.
 export function pidePersonaExacto(text) {
@@ -59,17 +64,6 @@ export function pidePersonaFrase(text) {
   if (/\b(alguien|persona|asesor|asesora|humano)\b.{0,20}\b(atender|atienda|ayudar|contestar|conteste)\b/.test(t)) return "es";
   if (/\b(talk|speak)\b.{0,20}\b(someone|human|person|agent)\b/.test(t)) return "en";
   return null;
-}
-
-export function matchRule(text, rules) {
-  const t = norm(text);
-  let best = null;
-  for (const r of rules) {
-    const k = norm(r.keyword);
-    if (!k || !new RegExp(`(^|\\s)${escapeRe(k)}(\\s|$)`).test(t)) continue;
-    if (!best || r.priority < best.priority || (r.priority === best.priority && k.length > norm(best.keyword).length)) best = r;
-  }
-  return best;
 }
 
 export function parseCSV(text) {
@@ -104,8 +98,8 @@ export function rulesFromCSV(csv) {
 }
 
 let sheetCache = null;
-async function getRules(env, T) {
-  if (!env.SHEET_ID) return reglasIncluidas(T);
+async function getRules(env) {
+  if (!env.SHEET_ID) return [];
   if (sheetCache && Date.now() - sheetCache.at < 5 * 60000) return sheetCache.rules;
   try {
     const res = await fetch(`https://docs.google.com/spreadsheets/d/${env.SHEET_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(env.SHEET_NAME || "Sheet1")}`);
@@ -115,8 +109,8 @@ async function getRules(env, T) {
     sheetCache = { rules, at: Date.now() };
     return rules;
   } catch (e) {
-    console.error("No pude leer la hoja, uso reglas incluidas:", String(e));
-    return sheetCache?.rules ?? reglasIncluidas(T);
+    console.error("No pude leer la hoja, sigo sin ella:", String(e));
+    return sheetCache?.rules ?? [];
   }
 }
 
@@ -224,7 +218,7 @@ async function claudeReply(env, turns, lead) {
     return out;
   } catch (e) {
     const detalle = String(e?.message ?? e).slice(0, 300);
-    console.error("Claude falló, uso palabras clave:", detalle);
+    console.error("Claude falló, uso las preguntas fijas:", detalle);
     await guardarEstado(env, detalle);
     return null;
   }
@@ -294,6 +288,18 @@ async function saveConvo(env, phone, c) {
   if (!env.DB) { mem.convos.set(phone, structuredClone(c)); return; }
   await env.DB.prepare("INSERT INTO convos (phone, turns, handoff_until, updated_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(phone) DO UPDATE SET turns = ?2, handoff_until = ?3, updated_at = ?4")
     .bind(phone, JSON.stringify(c.turns), c.handoffUntil || 0, Date.now()).run();
+}
+
+// Agrega el mensaje en una sola operación: dos mensajes simultáneos no se pisan.
+async function agregarTurno(env, phone, turno) {
+  if (!env.DB) {
+    const c = await loadConvo(env, phone);
+    c.turns.push(turno);
+    mem.convos.set(phone, c);
+    return;
+  }
+  await env.DB.prepare("INSERT INTO convos (phone, turns, handoff_until, updated_at) VALUES (?1, json_array(json(?2)), 0, ?3) ON CONFLICT(phone) DO UPDATE SET turns = json_insert(turns, '$[#]', json(?2)), updated_at = ?3")
+    .bind(phone, JSON.stringify(turno), Date.now()).run();
 }
 
 async function loadLead(env, phone) {
@@ -375,23 +381,62 @@ const textoDe = (m) =>
   : "";
 
 // ---------- Conversación ----------
-async function respaldo(env, text, c, T) {
-  const idioma = pidePersonaFrase(text);
-  if (idioma) return { mensaje: idioma === "en" ? T.humano_en : T.humano, humano: true };
-  const anteriores = c.turns.filter((t) => t.role === "assistant").map((t) => t.content);
-  const r = matchRule(text, await getRules(env, T));
-  if (r?.intent === "soporte") return { mensaje: T.humano, humano: true };
-  if (r) return { mensaje: linksVigentes(r.response, formUrl(env)) };
-  if (!anteriores.length) return { mensaje: T.primer_contacto };
-  // Ya se le orientó y sigue escribiendo: mejor una persona que quedarse callado.
-  if (anteriores.at(-1) === T.orientar) return { mensaje: T.humano, humano: true };
-  return { mensaje: T.orientar };
+// Sin Claude, Sandro hace las 4 preguntas con textos fijos y guarda cada respuesta tal cual.
+const RE = {
+  ingles: /\b(hello|hi|hey|i|we|need|the|my|our|looking|please|thanks|want|would|what|how|website)\b/,
+  espanol: /\b(hola|buenas|buenos|necesito|quiero|quisiera|busco|para|mi|una|un|el|la|que|gracias)\b/,
+  servicio: /\b(branding|logo|logotipo|identidad|web|website|pagina|sitio|tienda en linea|producto|product design|empaque|packaging|impresion|3d|render|renders)\b/,
+  saludo: /^(hola|buenas|buenos dias|buenas tardes|buenas noches|hello|hi|hey|que tal|hola buenas|hola buenos dias|hola buenas tardes|hola buenas noches|informacion|info|hola informacion)$/,
+  precio: /\b(cuanto (cuesta|cobran|sale|vale|seria)|precio|precios|costo|costos|cotizacion|cotizar|how much|price|prices|pricing|quote)\b/,
+  no_interesa: /\b(no me interesa|no estoy interesad[oa]|ya no gracias|not interested)\b/,
+  gracias: /^(ok |va |perfecto )?(muchas |mil )?(gracias|thanks|thank you)$/,
+  persona: /\b(anticipo|factura|contrato|transferencia|pague|comprobante|queja|llamada|agendar|agende|ya llene|ya envie|ya lo envie|invoice|contract|payment|schedule a call|call)\b/
+};
+
+export function idioma(turns) {
+  const bot = turns.findLast((t) => t.role === "assistant")?.content ?? "";
+  const dicho = norm(turns.findLast((t) => t.role === "user")?.content ?? "");
+  const en = RE.ingles.test(dicho), es = RE.espanol.test(dicho);
+  if (en !== es) return en ? "en" : "es";
+  return CAMPOS.some((k) => bot.includes(TEXTOS.en[k])) ? "en" : "es";
+}
+
+export function preguntasFijas(text, turns, lead) {
+  const t = norm(text);
+  const T = TEXTOS[idioma(turns)];
+  const anterior = turns.findLast((x) => x.role === "assistant")?.content ?? "";
+  const pendiente = CAMPOS.find((k) => !lead[k] && (anterior.includes(TEXTOS.es[k]) || anterior.includes(TEXTOS.en[k])));
+  const faltante = (l) => CAMPOS.find((k) => !l[k]);
+  const preguntar = (intro, l = lead) => ({ mensaje: `${intro}\n\n${T[faltante(l)]}`, lead: l });
+
+  if (RE.no_interesa.test(t)) return { mensaje: T.no_interesado, lead };
+  if (pidePersonaFrase(text)) return { mensaje: T.humano, lead, humano: true };
+  if (RE.gracias.test(t)) return pendiente ? preguntar(T.de_nada) : { mensaje: T.de_nada, lead };
+  if (calificado(lead)) return { mensaje: T.humano, lead, humano: true };
+  if (!pendiente && RE.persona.test(t)) return { mensaje: T.humano, lead, humano: true };
+
+  const l = { ...lead };
+  if (!l.servicio && RE.servicio.test(t)) l.servicio = text.slice(0, 300);
+  else if (RE.precio.test(t)) return preguntar(anterior ? T.precio : `${T.saludo}\n\n${T.precio}`);
+  else if (pendiente && RE.saludo.test(t)) return preguntar(T.saludo);
+  else if (pendiente && /\?\s*$/.test(text)) return anterior.startsWith(T.duda) ? { mensaje: T.humano, lead, humano: true } : preguntar(T.duda);
+  else if (pendiente) l[pendiente] = text.slice(0, 300);
+
+  if (calificado(l)) return { mensaje: T.cierre, lead: l, completo: true };
+  const intro = RE.precio.test(t) ? T.precio : T.gracias_dato;
+  return preguntar(anterior ? intro : RE.precio.test(t) ? `${T.saludo}\n\n${T.precio}` : T.saludo, l);
+}
+
+async function respaldo(env, text, turns, lead) {
+  // Respuestas propias de la hoja: solo si el mensaje es exactamente esa palabra y no es una del embudo anterior.
+  const embudo = ["primer_contacto", "cotizacion_sin_formulario", "formulario_recibido", "agendar_discovery", "llamada_agendada", "un_ultimo_paso", "no_interesado", "gracias", "soporte"];
+  const regla = (await getRules(env)).find((r) => norm(r.keyword) === norm(text) && r.intent && !embudo.includes(r.intent));
+  return regla ? { mensaje: linksVigentes(regla.response, formUrl(env)), lead } : preguntasFijas(text, turns, lead);
 }
 
 export async function handleMessage(env, m, nombre) {
   await ensureSchema(env);
   if (!m?.id || !m.from || m.type === "reaction" || await alreadySeen(env, m.id)) return;
-  const T = textos(formUrl(env));
   const from = m.from;
   const pausa = () => Date.now() + Number(env.HANDOFF_HOURS || 2) * 3600000;
   const text = textoDe(m).trim();
@@ -404,17 +449,17 @@ export async function handleMessage(env, m, nombre) {
     return;
   }
 
+  await agregarTurno(env, from, { role: "user", content: text || `[mensaje sin texto: ${m.type}]`, id: m.id });
   let c = await loadConvo(env, from);
-  c.turns.push({ role: "user", content: text || `[mensaje sin texto: ${m.type}]`, id: m.id });
-  await saveConvo(env, from, c);
   await markRead(env, m.id);
   if (enPausa(c)) return;
 
   if (!text) {
+    const aviso = TEXTOS[idioma(c.turns)].no_texto;
     c.handoffUntil = pausa();
-    c.turns.push({ role: "assistant", content: T.no_texto, id: "sandro" });
+    c.turns.push({ role: "assistant", content: aviso, id: "sandro" });
     await saveConvo(env, from, c);
-    await sendText(env, from, T.no_texto);
+    await sendText(env, from, aviso);
     return;
   }
 
@@ -429,7 +474,7 @@ export async function handleMessage(env, m, nombre) {
   let mensaje, humano = false;
   const exacto = pidePersonaExacto(text);
   if (exacto) {
-    mensaje = exacto === "en" ? T.humano_en : T.humano;
+    mensaje = TEXTOS[exacto].humano;
     humano = true;
     lead = mezclarLead(lead, { accion: "humano" });
   } else {
@@ -440,10 +485,10 @@ export async function handleMessage(env, m, nombre) {
       // Al completar los 4 datos Sandro se calla para que siga un socio.
       humano = r.accion === "humano" || r.tipo === "proveedor" || (!yaCalificado && calificado(lead));
     } else {
-      const f = await respaldo(env, text, c, T);
+      const f = await respaldo(env, text, c.turns, lead);
       mensaje = f.mensaje;
-      humano = !!f.humano;
-      if (humano) lead = mezclarLead(lead, { accion: "humano" });
+      humano = !!(f.humano || f.completo);
+      lead = mezclarLead(f.lead, { accion: f.humano ? "humano" : "seguir" });
     }
   }
 

@@ -124,26 +124,57 @@ test("persona", async () => {
   assert.equal(lead("C").pidio_persona, 1);
 });
 
-test("precio inventado y link ajeno → respaldo", async () => {
+test("precio inventado y link ajeno → preguntas fijas", async () => {
   claude = () => R("Cuesta $15,000");
   await post("D", "cuanto cuesta, hola");
-  assert.equal(sent.at(-1), "Hola, wealtera.com/quote");
+  assert.match(sent.at(-1), /depende del alcance/);
+  assert.doesNotMatch(sent.at(-1), /15,000/);
   assert.match(db.prepare("select valor from estado").get().valor, /bloqueado/);
   claude = () => R("ve a evil.com/x");
-  await post("D", "llamada");
-  assert.equal(sent.at(-1), "Agenda wealtera.com/quote");
+  await post("D", "web para mi café");
+  assert.doesNotMatch(sent.at(-1), /evil/);
 });
 
-test("clave caída", async () => {
-  claude = () => new Response('{"error":{"message":"credit balance too low"}}', { status: 400 });
-  await post("E", "algo raro");
-  assert.match(sent.at(-1), /wealtera.com\/quote/);
-  await post("E", "xyz");
-  await post("E", "zzz");
-  assert.match(sent.at(-1), /te contacto con una persona/);
+test("sin clave válida: califica con preguntas fijas", async () => {
+  claude = () => new Response('{"error":{"message":"invalid x-api-key"}}', { status: 401 });
+  await post("E", "Hola");
+  assert.match(sent.at(-1), /Soy Sandro[\s\S]*¿Qué necesitas/);
+  await post("E", "Necesito un branding");
+  assert.match(sent.at(-1), /¿Cómo se llama tu empresa/);
+  await post("E", "¿Cuánto cuesta?");
+  assert.match(sent.at(-1), /alcance[\s\S]*¿Cómo se llama tu empresa/);
+  assert.equal(lead("E").etapa, "Lead");
+  await post("E", "Lumen");
+  assert.match(sent.at(-1), /presupuesto/);
+  await post("E", "$30,000");
+  assert.match(sent.at(-1), /¿Para cuándo/);
+  await post("E", "enero");
+  assert.match(sent.at(-1), /Ya tengo lo necesario/);
+  const { servicio, empresa, presupuesto, fecha, etapa } = lead("E");
+  assert.deepEqual([servicio, empresa, presupuesto, fecha, etapa], ["Necesito un branding", "Lumen", "$30,000", "enero", "MQL"]);
+  k = sent.length;
+  await post("E", "ok");
+  assert.equal(sent.length, k, "calla para que siga un socio");
+  assert.match(db.prepare("select valor from estado").get().valor, /401/);
+});
+
+test("preguntas fijas: inglés, persona, no interesado y dudas", async () => {
   await post("F", "Buenas noches, alguien me puede atender?");
   assert.match(sent.at(-1), /te contacto/);
-  assert.match(db.prepare("select valor from estado").get().valor, /credit/);
+  await post("L", "Hi, I need a website");
+  assert.match(sent.at(-1), /I'm Sandro[\s\S]*What's the name/);
+  await post("L", "Lumen");
+  assert.match(sent.at(-1), /What budget/);
+  await post("M", "hola");
+  await post("M", "¿dónde están?");
+  assert.match(sent.at(-1), /Buena pregunta[\s\S]*¿Qué necesitas/);
+  await post("M", "¿y trabajan sábados?");
+  assert.match(sent.at(-1), /te contacto con una persona/);
+  await post("N", "hola");
+  await post("N", "no me interesa");
+  assert.match(sent.at(-1), /No te preocupes/);
+  await post("O", "necesito mi factura");
+  assert.match(sent.at(-1), /te contacto/);
 });
 
 test("ráfaga: un solo mensaje; duplicado", async () => {
@@ -151,7 +182,8 @@ test("ráfaga: un solo mensaje; duplicado", async () => {
   k = sent.length;
   const [raw] = await Promise.all([post("G", "hola"), post("G", "quiero web"), post("G", "para mi café")]);
   assert.equal(sent.length, k + 1);
-  assert.equal(calls.at(-1).messages.at(-1).content, "hola\nquiero web\npara mi café");
+  // Llegan a la vez: importa que no se pierda ninguno, no el orden.
+  assert.deepEqual(calls.at(-1).messages.at(-1).content.split("\n").sort(), ["hola", "para mi café", "quiero web"]);
   n = n - 1;
   await post("G", "dup");
   assert.equal(sent.length, k + 1);
@@ -170,7 +202,7 @@ test("proveedor, audio, firma, health", async () => {
   assert.match(sent.at(-1), /connect you/);
   assert.equal((await W.default.fetch(new Request("https://a/webhook", { method: "POST", body: "{}" }), env, {})).status, 401);
   const h = await (await W.default.fetch(new Request("https://a/health"), env, {})).json();
-  assert.equal(h.version, 3);
+  assert.equal(h.version, 3.1);
   assert.equal(h.claude, "clave válida");
   assert.equal(h.memory, "d1");
 });
