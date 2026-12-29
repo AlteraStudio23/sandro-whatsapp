@@ -178,7 +178,8 @@ async function agenda(env, datos, ms) {
 const systemPrompt = (form, lead, yaHablamos, { guia, yaGuia, minimos, agenda, libres, cita } = {}) => `Eres Sandro, el asistente que atiende el WhatsApp de Altera Studio, estudio de Branding, Diseño Web y Diseño de Producto en México. Tu trabajo es platicar con clientes nuevos, entender qué necesitan y calificarlos para que una persona del equipo les dé seguimiento.
 
 Lo que hace el estudio:
-- Branding: identidad de marca, nombre, papelería, empaque y embalaje. Tiempo aproximado: 4 a 6 semanas.
+- Branding: identidad de marca, papelería, empaque y embalaje. Tiempo aproximado: 4 a 6 semanas.
+- Naming (crear el nombre de la marca): sí lo hacemos, con un costo extra al branding, porque hay que analizar ante el IMPI la disponibilidad de los nombres propuestos. Si lo pide o todavía no tiene nombre, acláraselo sin decir montos. No prometas que un nombre esté disponible.
 - Registro de marca ante el IMPI: sí lo hacemos. No prometas que el IMPI apruebe un nombre ni cuánto tarda el trámite; si preguntan detalles, di que el equipo los revisa en la propuesta.
 - Redes sociales: solo la guía de estilo y las plantillas. No llevamos cuentas ni publicamos por el cliente.
 - Diseño web: página de una sola sección (2 a 3 semanas), sitio completo (6 a 8), tienda en línea (8 a 10) y mantenimiento.
@@ -638,7 +639,7 @@ async function ordenDelEquipo(env, m, text) {
 const RE = {
   ingles: /\b(hello|hi|hey|i|we|need|the|my|our|looking|please|thanks|want|would|what|how|website)\b/,
   espanol: /\b(hola|buenas|buenos|necesito|quiero|quisiera|busco|para|mi|una|un|el|la|que|gracias)\b/,
-  servicio: /\b(branding|impi|registr\w+ (?:de |una |la |mi |su )?marcas?|logo|logotipo|identidad|web|website|pagina|sitio|tienda en linea|producto|product design|empaque|empaques|embalaje|etiqueta|etiquetas|packaging|papeleria|tienda|online store|prototipo|prototype|redes sociales|impresion|3d|render|renders)\b/,
+  servicio: /\b(branding|naming|nombre para (?:un|una|la|el|mi|su|nuestr[oa]) (?:nuev[oa] )?(?:marca|negocio|empresa|proyecto|producto|tienda)|impi|registr\w+ (?:de |una |la |mi |su )?marcas?|logo|logotipo|identidad|web|website|pagina|sitio|tienda en linea|producto|product design|empaque|empaques|embalaje|etiqueta|etiquetas|packaging|papeleria|tienda|online store|prototipo|prototype|redes sociales|impresion|3d|render|renders)\b/,
   saludo: /^(hola|buenas|buenos dias|buenas tardes|buenas noches|hello|hi|hey|que tal|hola buenas|hola buenos dias|hola buenas tardes|hola buenas noches|informacion|info|hola informacion)$/,
   precio: /\b(cuanto (cuesta|cobran|sale|vale|seria)|precio|precios|costo|costos|cotizacion|cotizar|how much|price|prices|pricing|quote)\b/,
   no_interesa: /\b(no me interesa|no estoy interesad[oa]|ya no gracias|not interested)\b/,

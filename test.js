@@ -788,3 +788,17 @@ test("registro de marca: Sandro sabe que sí se hace", async () => {
   await post("IMPI2", "¿ustedes registran marcas?");
   assert.match(lead("IMPI2").servicio, /registran marcas/);
 });
+
+test("naming: Sandro sabe que se hace y que tiene costo extra al branding", async () => {
+  const dice = "Sí, hacemos naming. Tiene un costo extra al branding porque revisamos la disponibilidad ante el IMPI. ¿Cuánto piensas invertir?";
+  claude = () => reply({ mensaje: dice });
+  await post("NAM1", "¿también me ayudan con el nombre?");
+  assert.match(calls.at(-1).system, /Naming .*costo extra al branding.*IMPI/);
+  assert.doesNotMatch(calls.at(-1).system, /Branding: [^\n]*nombre/);
+  // Sin Claude, las preguntas fijas lo anotan como servicio, pero no confunden el nombre de la empresa.
+  claude = () => new Response("caído", { status: 500 });
+  await post("NAM2", "necesito un nombre para mi marca");
+  assert.match(lead("NAM2").servicio, /nombre para mi marca/);
+  await post("NAM3", "hola, el nombre de mi empresa es Luma");
+  assert.ok(!lead("NAM3")?.servicio);
+});
