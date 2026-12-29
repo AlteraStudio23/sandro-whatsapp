@@ -778,3 +778,13 @@ test("agenda: apagada sin APP_SECRET, y un horario que falla se libera", async (
   await post("F2", "lunes 10", {}, W, agEnv);
   assert.equal(db.prepare("SELECT count(*) n FROM citas").get().n, 0);
 });
+
+test("registro de marca: Sandro sabe que sí se hace", async () => {
+  claude = () => reply({ mensaje: "Sí, registramos marcas ante el IMPI. ¿Cuánto piensas invertir?" });
+  await post("IMPI1", "¿ustedes registran marcas?");
+  assert.match(calls.at(-1).system, /Registro de marca ante el IMPI: sí lo hacemos/);
+  // Sin Claude, las preguntas fijas también lo anotan como servicio.
+  claude = () => new Response("caído", { status: 500 });
+  await post("IMPI2", "¿ustedes registran marcas?");
+  assert.match(lead("IMPI2").servicio, /registran marcas/);
+});
