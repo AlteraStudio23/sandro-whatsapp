@@ -111,17 +111,16 @@ test("calificación completa", async () => {
   await post("A", "$30,000 para enero");
   assert.equal(lead("A").etapa, "MQL");
   assert.equal(sent.length, 3);
-  k = calls.length;
+  claude = () => R("Con gusto");
   await post("A", "ok");
-  assert.equal(calls.length, k);
-  assert.equal(sent.length, 3);
+  assert.equal(sent.length, 4, "sigue atento después de los 4 datos");
 });
 
 test("conversación larga: v2 fallaba", async () => {
   claude = () => R("ok");
   for (let i = 0; i < 18; i++) await post("B", "m " + i);
-  assert.equal(sent.length, 21);
-  assert(sent.slice(3).every((x) => x === "ok"));
+  assert.equal(sent.length, 22);
+  assert(sent.slice(4).every((x) => x === "ok"));
 });
 
 test("persona", async () => {
@@ -158,6 +157,14 @@ test("sin clave válida: califica con preguntas fijas", async () => {
   assert.match(sent.at(-1), /Ya tengo lo necesario/);
   const { servicio, empresa, presupuesto, fecha, etapa } = lead("E");
   assert.deepEqual([servicio, empresa, presupuesto, fecha, etapa], ["Necesito un branding", "Lumen", "$30,000", "enero", "MQL"]);
+  assert.match(sent.at(-1), /cotización[\s\S]*wealtera\.com\/quote[\s\S]*"persona"/);
+  await post("E", "ok");
+  assert.equal(sent.at(-1), "¡Con gusto! 🤍");
+  await post("E", "quiero mi cotización");
+  assert.match(sent.at(-1), /wealtera\.com\/quote/);
+  await post("E", "persona");
+  assert.match(sent.at(-1), /te contacto/);
+  assert.equal(lead("E").etapa, "SQL");
   k = sent.length;
   await post("E", "ok");
   assert.equal(sent.length, k, "calla para que siga un socio");
@@ -473,4 +480,45 @@ test("mensajeSeguro: compara cantidades completas, no pedazos", () => {
     ["30-50k", "Entendí de 30 a 50 mil"],
     ["2 millones", "Entendí $2,000,000"],
   ]) assert(ok(cliente, bot), `debe permitir: ${cliente} → ${bot}`);
+});
+
+// ---------- Presentación única y salida al final ----------
+test("instrucciones a Claude: se presenta solo la primera vez y ofrece la salida con los 4 datos", async () => {
+  claude = () => R("¡Hola! Soy Sandro. ¿Qué necesitas?");
+  await post("Z", "Hola");
+  let s = calls.at(-1).system;
+  assert.match(s, /Este es tu primer mensaje/);
+  assert.match(s, /Mientras falten datos, no ofrezcas hablar con una persona/);
+
+  claude = () => R("¿Presupuesto y fecha?", { servicio: "branding", empresa: "Tamales" });
+  await post("Z", "branding para Tamales");
+  s = calls.at(-1).system;
+  assert.match(s, /Ya te presentaste/);
+  assert.doesNotMatch(s, /Este es tu primer mensaje/);
+
+  claude = () => R('Gracias. Pide tu cotización en wealtera.com/quote o escribe "persona".', { presupuesto: "por definir", fecha: "enero" });
+  await post("Z", "no sé, para enero");
+  assert.equal(lead("Z").etapa, "MQL");
+  assert.match(sent.at(-1), /wealtera\.com\/quote/);
+
+  claude = () => R("Claro");
+  await post("Z", "¿y qué sigue?");
+  assert.match(calls.at(-1).system, /ya le ofreciste la cotización/);
+  assert.doesNotMatch(calls.at(-1).system, /Mientras falten datos/);
+
+  await post("Z", "persona");
+  assert.match(sent.at(-1), /te contacto/);
+  assert.equal(lead("Z").etapa, "SQL");
+});
+
+test("preguntas fijas: 'persona' no se ofrece antes de tener los 4 datos", async () => {
+  claude = caido;
+  for (const [de, textos] of [["ZE", ["hola", "branding", "Tamales", "por definir"]], ["ZI", ["hello", "I need a website", "Tamales", "not sure"]]]) {
+    for (const t of textos) {
+      await post(de, t);
+      assert.doesNotMatch(sent.at(-1), /persona|person|equipo|team/, t);
+    }
+    await post(de, de === "ZE" ? "enero" : "in january");
+    assert.match(sent.at(-1), /wealtera\.com\/quote[\s\S]*"person/);
+  }
 });

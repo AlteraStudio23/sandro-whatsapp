@@ -15,7 +15,7 @@ const formUrl = (env) => env.FORM_URL || FORM_DEFAULT;
 // ---------- Textos fijos (se usan cuando Claude no responde) ----------
 const TEXTOS = {
   es: {
-    saludo: `¡Hola! 🤍 Soy Sandro, el asistente de Altera Studio. Hacemos *Branding, Diseño Web y Diseño de Producto*. Te hago unas preguntas cortas para entender tu proyecto; si prefieres hablar con alguien del equipo, escribe "persona".`,
+    saludo: `¡Hola! 🤍 Soy Sandro, el asistente virtual de Altera Studio. Hacemos *Branding, Diseño Web y Diseño de Producto*. Te hago unas preguntas cortas para entender tu proyecto.`,
     saludo_corto: `¡Hola! 🤍`,
     servicio: `¿Qué necesitas: branding, página web, diseño de producto u otra cosa?`,
     empresa: `¿Cómo se llama tu empresa, marca o proyecto?`,
@@ -24,14 +24,14 @@ const TEXTOS = {
     gracias_dato: `¡Gracias!`,
     precio: `El costo depende del alcance de cada proyecto, por eso el equipo prepara una propuesta a tu medida.`,
     duda: `Buena pregunta, el equipo te la responde por aquí.`,
-    cierre: `¡Muchas gracias! 🤍 Ya tengo lo necesario. Una persona del equipo revisa tu proyecto y te escribe por este mismo chat.`,
+    cierre: (form) => `¡Muchas gracias! 🤍 Ya tengo lo necesario. Para pedir tu cotización, llena este formulario: ${form}\n\nSi prefieres verlo con alguien del equipo por este chat, escribe "persona".`,
     humano: `Perfecto, te contacto con una persona del equipo 👤`,
     no_interesado: `¡No te preocupes! Si más adelante tus necesidades cambian, estaremos encantados de volver a platicarlo contigo. Muchas gracias por considerar a Altera Studio.`,
     de_nada: `¡Con gusto! 🤍`,
     no_texto: `¡Gracias por tu mensaje! 🤍 Por ahora solo puedo leer texto; una persona del equipo lo revisa.`
   },
   en: {
-    saludo: `Hi! 🤍 I'm Sandro, Altera Studio's assistant. We do *Branding, Web Design and Product Design*. I'll ask you a few short questions about your project; if you'd rather talk to someone on the team, type "person".`,
+    saludo: `Hi! 🤍 I'm Sandro, Altera Studio's virtual assistant. We do *Branding, Web Design and Product Design*. I'll ask you a few short questions about your project.`,
     saludo_corto: `Hi! 🤍`,
     servicio: `What do you need: branding, a website, product design or something else?`,
     empresa: `What's the name of your company, brand or project?`,
@@ -40,7 +40,7 @@ const TEXTOS = {
     gracias_dato: `Thank you!`,
     precio: `The cost depends on the scope of each project, so the team prepares a tailored proposal.`,
     duda: `Good question, the team will answer it here.`,
-    cierre: `Thank you so much! 🤍 I have what I need. Someone from the team will review your project and write to you in this chat.`,
+    cierre: (form) => `Thank you so much! 🤍 I have what I need. To request your quote, fill out this form: ${form}\n\nIf you'd rather go over it with someone from the team in this chat, type "person".`,
     humano: `Perfect, I'll connect you with someone from our team 👤`,
     no_interesado: `No worries! If your needs change later on, we'd be happy to talk again. Thank you for considering Altera Studio.`,
     de_nada: `You're welcome! 🤍`,
@@ -121,7 +121,8 @@ export const linksVigentes = (s, form) =>
   s.replace(/https?:\/\/calendar\.app\.google\/\S+/g, form).replace(/(https?:\/\/)?(www\.)?wealtera\.com\/((es|en)\/)?quote/g, form);
 
 // ---------- Claude ----------
-const systemPrompt = (form, lead) => `Eres Sandro, el asistente que atiende el WhatsApp de Altera Studio, estudio de Branding, Diseño Web y Diseño de Producto en México. Tu trabajo es platicar con clientes nuevos, entender qué necesitan y calificarlos para que una persona del equipo les dé seguimiento.
+// La presentación va solo si Sandro no ha escrito antes, y la salida (cotización o persona) solo con los 4 datos.
+const systemPrompt = (form, lead, yaHablamos) => `Eres Sandro, el asistente que atiende el WhatsApp de Altera Studio, estudio de Branding, Diseño Web y Diseño de Producto en México. Tu trabajo es platicar con clientes nuevos, entender qué necesitan y calificarlos para que una persona del equipo les dé seguimiento.
 
 Para calificar necesitas 4 datos:
 - servicio: qué necesita (branding, web, producto, impresión 3D u otro).
@@ -136,10 +137,16 @@ Cómo platicas:
 - Mensajes cortos, cálidos y naturales, de 1 a 3 frases. Como máximo un emoji.
 - Haz una sola pregunta por mensaje, y solo de un dato que falte. No repitas lo que el cliente ya dijo; si da varios datos juntos, anótalos todos.
 - Primero responde a lo que dijo el cliente y después pregunta.
-- En tu primer mensaje preséntate como Sandro, el asistente de Altera Studio, y menciona que puede escribir "persona" si prefiere hablar con alguien del equipo.
-- Escribe en el idioma del último mensaje del cliente. En inglés, la palabra es "person".
+${yaHablamos
+  ? `- Ya te presentaste en esta conversación: no vuelvas a decir tu nombre ni que eres un asistente. Si el cliente solo saluda, salúdalo corto y sigue.`
+  : `- Este es tu primer mensaje: preséntate una sola vez, breve, como Sandro, el asistente virtual de Altera Studio.`}
+- Escribe en el idioma del último mensaje del cliente.
 - Si prefiere no contestar por aquí, ofrécele el formulario: ${form}
-- Cuando ya tengas los 4 datos, no preguntes más: agradece, resume en una frase lo que entendiste y dile que una persona del equipo le escribe por este mismo chat.
+${calificado(lead)
+  ? `- Ya tienes los 4 datos y ya le ofreciste la cotización: no hagas más preguntas ni repitas el resumen. Contesta lo que diga. Si quiere avanzar o pide su cotización, mándale el formulario (${form}) o dile que escriba "persona" ("person" en inglés).`
+  : `- Mientras falten datos, no ofrezcas hablar con una persona del equipo ni menciones la palabra "persona" como opción. Si el cliente lo pide, sí lo pasas (accion "humano").
+- Si pide una cotización y faltan datos, dile que con gusto y sigue con el dato que falta.
+- En cuanto tengas los 4 datos, contando los de su último mensaje, no preguntes más: agradece, resume en una frase lo que entendiste e invítalo a pedir su cotización en el formulario ${form}. Solo ahí agrega que, si prefiere verlo con alguien del equipo, escriba "persona" ("person" en inglés).`}
 
 Límites:
 - Nunca des precios, rangos, tiempos de entrega ni descuentos, ni prometas nada. Si preguntan cuánto cuesta, explica que depende del alcance y que el equipo prepara una propuesta, y sigue con el dato que falta.
@@ -213,7 +220,7 @@ async function claudeReply(env, turns, lead) {
       body: JSON.stringify({
         model: env.ANTHROPIC_MODEL || "claude-haiku-5-5",
         max_tokens: 3000,
-        system: systemPrompt(form, lead),
+        system: systemPrompt(form, lead, turns.some((t) => t.role === "assistant")),
         output_config: { effort: "low", format: FORMATO },
         messages: mensajesParaClaude(turns)
       }),
@@ -403,7 +410,7 @@ const RE = {
   saludo: /^(hola|buenas|buenos dias|buenas tardes|buenas noches|hello|hi|hey|que tal|hola buenas|hola buenos dias|hola buenas tardes|hola buenas noches|informacion|info|hola informacion)$/,
   precio: /\b(cuanto (cuesta|cobran|sale|vale|seria)|precio|precios|costo|costos|cotizacion|cotizar|how much|price|prices|pricing|quote)\b/,
   no_interesa: /\b(no me interesa|no estoy interesad[oa]|ya no gracias|not interested)\b/,
-  gracias: /^(ok |va |perfecto )?(muchas |mil )?(gracias|thanks|thank you)$/,
+  gracias: /^((ok |va |perfecto )?(muchas |mil )?(gracias|thanks|thank you)|ok|okay|va|vale|listo|perfecto|great|perfect)$/,
   persona: /\b(anticipo|factura|contrato|transferencia|pague|comprobante|queja|llamada|agendar|agende|ya llene|ya envie|ya lo envie|invoice|contract|payment|schedule a call|call)\b/
 };
 
@@ -415,7 +422,7 @@ export function idioma(turns) {
   return CAMPOS.some((k) => bot.includes(TEXTOS.en[k])) ? "en" : "es";
 }
 
-export function preguntasFijas(text, turns, lead) {
+export function preguntasFijas(text, turns, lead, form = FORM_DEFAULT) {
   const t = norm(text);
   const T = TEXTOS[idioma(turns)];
   const anterior = turns.findLast((x) => x.role === "assistant")?.content ?? "";
@@ -426,7 +433,7 @@ export function preguntasFijas(text, turns, lead) {
   if (RE.no_interesa.test(t)) return { mensaje: T.no_interesado, lead };
   if (pidePersonaFrase(text)) return { mensaje: T.humano, lead, humano: true };
   if (RE.gracias.test(t)) return pendiente ? preguntar(T.de_nada) : { mensaje: T.de_nada, lead };
-  if (calificado(lead)) return { mensaje: T.humano, lead, humano: true };
+  if (calificado(lead)) return RE.precio.test(t) ? { mensaje: T.cierre(form), lead } : { mensaje: T.humano, lead, humano: true };
   if (!pendiente && RE.persona.test(t)) return { mensaje: T.humano, lead, humano: true };
 
   const l = { ...lead };
@@ -437,7 +444,7 @@ export function preguntasFijas(text, turns, lead) {
   else if (pendiente && /\?\s*$/.test(text)) return anterior.startsWith(T.duda) ? { mensaje: T.humano, lead, humano: true } : preguntar(T.duda);
   else if (pendiente) l[pendiente] = text.slice(0, 300);
 
-  if (calificado(l)) return { mensaje: T.cierre, lead: l, completo: true };
+  if (calificado(l)) return { mensaje: T.cierre(form), lead: l };
   const intro = RE.precio.test(t) ? T.precio : T.gracias_dato;
   return preguntar(anterior ? intro : RE.precio.test(t) ? `${T.saludo}\n\n${T.precio}` : T.saludo, l);
 }
@@ -446,7 +453,7 @@ async function respaldo(env, text, turns, lead) {
   // Respuestas propias de la hoja: solo si el mensaje es exactamente esa palabra y no es una del embudo anterior.
   const embudo = ["primer_contacto", "cotizacion_sin_formulario", "formulario_recibido", "agendar_discovery", "llamada_agendada", "un_ultimo_paso", "no_interesado", "gracias", "soporte"];
   const regla = (await getRules(env)).find((r) => norm(r.keyword) === norm(text) && r.intent && !embudo.includes(r.intent));
-  return regla ? { mensaje: linksVigentes(regla.response, formUrl(env)), lead } : preguntasFijas(text, turns, lead);
+  return regla ? { mensaje: linksVigentes(regla.response, formUrl(env)), lead } : preguntasFijas(text, turns, lead, formUrl(env));
 }
 
 export async function handleMessage(env, m, nombre) {
@@ -485,7 +492,6 @@ export async function handleMessage(env, m, nombre) {
   if (!esUltimo(c) || enPausa(c)) return;
 
   let lead = await loadLead(env, from);
-  const yaCalificado = calificado(lead);
   let mensaje, humano = false;
   const exacto = pidePersonaExacto(text);
   if (exacto) {
@@ -497,12 +503,12 @@ export async function handleMessage(env, m, nombre) {
     if (r) {
       mensaje = r.mensaje.trim();
       lead = mezclarLead(lead, r);
-      // Al completar los 4 datos Sandro se calla para que siga un socio.
-      humano = r.accion === "humano" || r.tipo === "proveedor" || (!yaCalificado && calificado(lead));
+      // Con los 4 datos Sandro sigue atento: el cliente todavía elige entre cotización y persona.
+      humano = r.accion === "humano" || r.tipo === "proveedor";
     } else {
       const f = await respaldo(env, text, c.turns, lead);
       mensaje = f.mensaje;
-      humano = !!(f.humano || f.completo);
+      humano = !!f.humano;
       lead = mezclarLead(f.lead, { accion: f.humano ? "humano" : "seguir" });
     }
   }

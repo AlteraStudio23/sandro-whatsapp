@@ -7,10 +7,10 @@ Corre en **Cloudflare Workers** (plan gratuito, no se duerme) y guarda conversac
 
 1. **Claude** (con `ANTHROPIC_API_KEY`) platica con el cliente y pide 4 datos, uno por uno: servicio, empresa, presupuesto y fecha.
    Nunca da precios; el código bloquea montos y links que no correspondan.
-   Con los 4 datos agradece y se calla `HANDOFF_HOURS` horas para que siga una persona.
+   Se presenta una sola vez. Con los 4 datos invita a pedir la cotización en el formulario y, solo ahí, ofrece hablar con una persona.
 2. **Preguntas fijas**: si Claude falla (clave, saldo o conexión), hace las mismas 4 preguntas con textos incluidos en el código, en español o inglés.
    La hoja [AlteraBotConfig](https://docs.google.com/spreadsheets/d/1zCXwmkEySkWZCtQ6N12eOVEpWDuu-nGoBHFKsZAFrSE) solo se usa para respuestas propias (con un `INTENT` distinto a los del embudo) cuando el mensaje es exactamente esa palabra.
-3. **Pasa a una persona** cuando el cliente la pide, tiene una queja, manda audio o imagen, o es proveedor.
+3. **Pasa a una persona** cuando el cliente la pide, tiene una queja, manda audio o imagen, o es proveedor. Entonces se calla `HANDOFF_HOURS` horas.
 
 Etapas en la tabla `leads`: Curioso (sin datos), Lead (1 a 3), MQL (los 4), SQL (los 4 y pidió persona o llamada).
 Para repetir una prueba, escribe `reiniciar sandro` desde el mismo teléfono.
