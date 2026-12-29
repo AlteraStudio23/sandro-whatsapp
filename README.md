@@ -14,6 +14,7 @@ Corre en **Cloudflare Workers** (plan gratuito, no se duerme) y guarda conversac
 
 Etapas en la tabla `leads`: Curioso (sin datos), Lead (1 a 3), MQL (los 4), SQL (los 4 y pidió persona o llamada).
 Para repetir una prueba, escribe `reiniciar sandro` desde el mismo teléfono.
+Los teléfonos de la tabla `pruebas` reciben las mismas respuestas, pero quedan con etapa Prueba y no cuentan como posibles clientes. Se agregan solo en D1, nunca aquí, porque el repositorio es público: `INSERT INTO pruebas VALUES ('521XXXXXXXXXX')`.
 El link del formulario se cambia con la variable opcional `FORM_URL`.
 
 ## Desplegar (gratis)
