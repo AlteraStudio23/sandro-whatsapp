@@ -5,9 +5,11 @@
 // - Corrige el error que apagaba a Claude cuando la conversación pasaba de 11 mensajes.
 // - "persona", "humano" y "asesor" siempre funcionan, aunque no estén en la hoja.
 // - /health prueba la clave de Anthropic de verdad y muestra el último error.
-// Usa las mismas variables, secretos y base D1 que v2. Opcional: FORM_URL (link del formulario).
+// - Avisa por WhatsApp al equipo cuando pasa un chat y deja reactivar a Sandro desde ese aviso (3.2).
+// Usa las mismas variables, secretos y base D1 que v2. Opcionales: FORM_URL (link del formulario),
+// TEAM_PHONES (números que reciben avisos, separados por coma) y TEAM_TEMPLATE (plantilla de Meta para el aviso).
 
-const VERSION = 3.1;
+const VERSION = 3.2;
 const FORM_DEFAULT = "wealtera.com/quote";
 const CAMPOS = ["servicio", "empresa", "presupuesto", "fecha"];
 const formUrl = (env) => env.FORM_URL || FORM_DEFAULT;
@@ -262,7 +264,7 @@ export function mezclarLead(lead, r) {
 }
 
 // ---------- Base de datos (D1) ----------
-const mem = { convos: new Map(), leads: new Map(), seen: new Set(), estado: null };
+const mem = { convos: new Map(), leads: new Map(), seen: new Set(), estado: {} };
 let schemaReady = false;
 async function ensureSchema(env) {
   if (schemaReady || !env.DB) return;
@@ -321,17 +323,36 @@ async function borrarConvo(env, phone) {
   await env.DB.batch(["convos", "leads"].map((t) => env.DB.prepare(`DELETE FROM ${t} WHERE phone = ?`).bind(phone)));
 }
 
-async function guardarEstado(env, valor) {
-  const at = Date.now();
-  if (!env.DB) { mem.estado = { valor, at }; return; }
-  await env.DB.prepare("INSERT INTO estado (clave, valor, at) VALUES ('claude', ?1, ?2) ON CONFLICT(clave) DO UPDATE SET valor = ?1, at = ?2")
-    .bind(valor, at).run().catch((e) => console.error("No pude guardar el estado:", String(e)));
+// Quita la pausa. Devuelve false si ese chat no estaba en pausa.
+async function quitarPausa(env, phone) {
+  const now = Date.now();
+  if (!env.DB) {
+    const c = mem.convos.get(phone);
+    if (!c || !(c.handoffUntil > now)) return false;
+    c.handoffUntil = 0;
+    return true;
+  }
+  const r = await env.DB.prepare("UPDATE convos SET handoff_until = 0 WHERE phone = ? AND handoff_until > ?").bind(phone, now).run();
+  return (r.meta?.changes ?? 0) > 0;
 }
 
-async function leerEstado(env) {
-  if (!env.DB) return mem.estado;
+async function chatsEnPausa(env) {
+  const now = Date.now();
+  if (!env.DB) return [...mem.convos].filter(([, c]) => c.handoffUntil > now).map(([phone, c]) => ({ phone, handoff_until: c.handoffUntil, nombre_wa: mem.leads.get(phone)?.nombre_wa }));
+  return (await env.DB.prepare("SELECT c.phone, c.handoff_until, l.nombre_wa FROM convos c LEFT JOIN leads l ON l.phone = c.phone WHERE c.handoff_until > ? ORDER BY c.handoff_until DESC").bind(now).all()).results;
+}
+
+async function guardarEstado(env, valor, clave = "claude") {
+  const at = Date.now();
+  if (!env.DB) { mem.estado[clave] = { valor, at }; return; }
+  await env.DB.prepare("INSERT INTO estado (clave, valor, at) VALUES (?3, ?1, ?2) ON CONFLICT(clave) DO UPDATE SET valor = ?1, at = ?2")
+    .bind(valor, at, clave).run().catch((e) => console.error("No pude guardar el estado:", String(e)));
+}
+
+async function leerEstado(env, clave = "claude") {
+  if (!env.DB) return mem.estado[clave] ?? null;
   await ensureSchema(env);
-  return env.DB.prepare("SELECT valor, at FROM estado WHERE clave = 'claude'").first();
+  return env.DB.prepare("SELECT valor, at FROM estado WHERE clave = ?").bind(clave).first();
 }
 
 async function alreadySeen(env, id) {
@@ -347,6 +368,7 @@ async function alreadySeen(env, id) {
 }
 
 // ---------- WhatsApp ----------
+// Devuelve null si Meta aceptó el mensaje, o el error.
 async function graph(env, payload) {
   try {
     const res = await fetch(`https://graph.facebook.com/${env.GRAPH_VERSION || "v23.0"}/${env.PHONE_NUMBER_ID}/messages`, {
@@ -354,9 +376,13 @@ async function graph(env, payload) {
       headers: { Authorization: `Bearer ${env.WHATSAPP_TOKEN}`, "Content-Type": "application/json" },
       body: JSON.stringify({ messaging_product: "whatsapp", ...payload })
     });
-    if (!res.ok) console.error("Error de WhatsApp:", res.status, await res.text());
+    if (res.ok) return null;
+    const detalle = `${res.status} ${await res.text()}`;
+    console.error("Error de WhatsApp:", detalle);
+    return detalle;
   } catch (e) {
     console.error("Error de red con WhatsApp:", String(e));
+    return String(e);
   }
 }
 const sendText = (env, to, body) => graph(env, { to, type: "text", text: { body, preview_url: true } });
@@ -379,6 +405,69 @@ const textoDe = (m) =>
   : m.type === "button" ? m.button?.text ?? ""
   : m.type === "interactive" ? m.interactive?.button_reply?.title ?? m.interactive?.list_reply?.title ?? ""
   : "";
+
+// ---------- Equipo ----------
+// Meta entrega los celulares de México como 521…; la gente los escribe como 52….
+export const telefono = (s) => String(s ?? "").replace(/\D/g, "").replace(/^521(\d{10})$/, "52$1");
+const equipo = (env) => String(env.TEAM_PHONES ?? "").split(",").map(telefono).filter(Boolean);
+const esEquipo = (env, phone) => equipo(env).includes(telefono(phone));
+
+const TIPOS = { audio: "un audio", image: "una imagen", video: "un video", document: "un documento", sticker: "un sticker", location: "una ubicación", contacts: "un contacto" };
+
+// Las variables de una plantilla no aceptan saltos de línea ni valores vacíos.
+const unaLinea = (s, max = 300) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, max) || "sin dato";
+
+async function avisarEquipo(env, from, nombre, motivo, lead, ultimo) {
+  const datos = CAMPOS.filter((k) => lead[k]).map((k) => `${k}: ${lead[k]}`).join(" · ");
+  const valores = [unaLinea(nombre, 60), `+${telefono(from)}`, motivo, unaLinea(datos || ultimo)];
+  const payload = `reactivar:${from}`;
+  const mensaje = env.TEAM_TEMPLATE
+    ? { type: "template", template: { name: env.TEAM_TEMPLATE, language: { code: env.TEAM_TEMPLATE_LANG || "es_MX" }, components: [
+        { type: "body", parameters: valores.map((text) => ({ type: "text", text })) },
+        { type: "button", sub_type: "quick_reply", index: "0", parameters: [{ type: "payload", payload }] }
+      ] } }
+    : { type: "interactive", interactive: { type: "button",
+        body: { text: `👤 *Sandro pasó un chat al equipo*\n\nCliente: ${valores[0]}\nTeléfono: ${valores[1]}\nMotivo: ${valores[2]}\nDetalle: ${valores[3]}` },
+        action: { buttons: [{ type: "reply", reply: { id: payload, title: "Reactivar a Sandro" } }] } } };
+  for (const to of equipo(env)) {
+    const error = await graph(env, { to, ...mensaje });
+    await guardarEstado(env, error ? `falló: ${error.replace(/\d{10,}/g, "…").slice(0, 200)}` : "aceptado por Meta", "aviso");
+  }
+}
+
+// Meta acepta el mensaje y avisa después si no pudo entregarlo (por ejemplo, fuera de la ventana de 24 horas).
+async function revisarEntrega(env, s) {
+  if (s.status !== "failed" || !esEquipo(env, s.recipient_id)) return;
+  await ensureSchema(env);
+  const e = s.errors?.[0] ?? {};
+  console.error("No se entregó el aviso al equipo:", e.code, e.title);
+  await guardarEstado(env, `no entregado: ${e.code ?? ""} ${e.title ?? ""}`.trim(), "aviso");
+}
+
+// Botón del aviso, "activar <teléfono>" o "pausados". Devuelve false si el mensaje no es una orden.
+// Sin APP_SECRET cualquiera podría hacerse pasar por el equipo: las órdenes quedan apagadas.
+async function ordenDelEquipo(env, m, text) {
+  if (!env.APP_SECRET || !esEquipo(env, m.from)) return false;
+  const boton = (m.interactive?.button_reply?.id ?? m.button?.payload ?? "").match(/^reactivar:(\d+)$/)?.[1];
+  const orden = text.match(/^(?:re)?activar\s+(\+?[\d\s()-]{10,})$/i)?.[1];
+  const lista = /^(chats )?pausados$/.test(norm(text));
+  if (!boton && !orden && !lista) return false;
+
+  const pausados = await chatsEnPausa(env);
+  if (lista) {
+    const filas = pausados.slice(0, 20).map((c) => `• ${unaLinea(c.nombre_wa, 60)} +${telefono(c.phone)} (faltan ${Math.ceil((c.handoff_until - Date.now()) / 60000)} min)`);
+    await sendText(env, m.from, filas.length ? `Chats en pausa:\n${filas.join("\n")}\n\nPara reactivar uno, escribe "activar" y su teléfono.` : "No hay chats en pausa.");
+    return true;
+  }
+  // Acepta el número con o sin lada de país, pero solo si corresponde a un único chat.
+  const buscado = telefono(boton ?? orden);
+  const hallados = pausados.filter((c) => boton ? c.phone === boton : telefono(c.phone) === buscado || (buscado.length === 10 && c.phone.endsWith(buscado)));
+  const ok = hallados.length === 1 && await quitarPausa(env, hallados[0].phone);
+  await sendText(env, m.from, ok ? `Listo, Sandro vuelve a contestar a +${telefono(hallados[0].phone)} desde su próximo mensaje.`
+    : hallados.length > 1 ? "Hay más de un chat con ese número. Escríbelo con lada de país."
+    : `El chat de +${buscado} no está en pausa.`);
+  return true;
+}
 
 // ---------- Conversación ----------
 // Sin Claude, Sandro hace las 4 preguntas con textos fijos y guarda cada respuesta tal cual.
@@ -449,6 +538,8 @@ export async function handleMessage(env, m, nombre) {
     return;
   }
 
+  if (await ordenDelEquipo(env, m, text)) return;
+
   await agregarTurno(env, from, { role: "user", content: text || `[mensaje sin texto: ${m.type}]`, id: m.id });
   let c = await loadConvo(env, from);
   await markRead(env, m.id);
@@ -460,6 +551,7 @@ export async function handleMessage(env, m, nombre) {
     c.turns.push({ role: "assistant", content: aviso, id: "sandro" });
     await saveConvo(env, from, c);
     await sendText(env, from, aviso);
+    await avisarEquipo(env, from, nombre, `Mandó ${TIPOS[m.type] ?? "un mensaje sin texto"}`, await loadLead(env, from), "");
     return;
   }
 
@@ -471,11 +563,12 @@ export async function handleMessage(env, m, nombre) {
 
   let lead = await loadLead(env, from);
   const yaCalificado = calificado(lead);
-  let mensaje, humano = false;
+  let mensaje, humano = false, motivo = "Necesita que lo atienda una persona";
   const exacto = pidePersonaExacto(text);
   if (exacto) {
     mensaje = TEXTOS[exacto].humano;
     humano = true;
+    motivo = "Pidió hablar con una persona";
     lead = mezclarLead(lead, { accion: "humano" });
   } else {
     const r = await claudeReply(env, c.turns, lead);
@@ -492,6 +585,9 @@ export async function handleMessage(env, m, nombre) {
     }
   }
 
+  if (lead.tipo === "proveedor") motivo = "Es proveedor o busca empleo";
+  else if (!yaCalificado && calificado(lead)) motivo = "Ya dio los 4 datos";
+
   // Mientras Claude pensaba pudo llegar otro mensaje: lo contesta su propio turno.
   const actual = await loadConvo(env, from);
   if (!esUltimo(actual) || enPausa(actual)) return;
@@ -500,6 +596,7 @@ export async function handleMessage(env, m, nombre) {
   await saveConvo(env, from, actual);
   await saveLead(env, from, nombre, lead);
   await sendText(env, from, mensaje);
+  if (humano) await avisarEquipo(env, from, nombre, motivo, lead, text);
 }
 
 export default {
@@ -508,10 +605,12 @@ export default {
     if (url.pathname === "/" || url.pathname === "/health") {
       const missing = ["VERIFY_TOKEN", "WHATSAPP_TOKEN", "PHONE_NUMBER_ID"].filter((k) => !env[k]);
       const estado = await leerEstado(env).catch(() => null);
+      const aviso = await leerEstado(env, "aviso").catch(() => null);
       return Response.json({
         ok: missing.length === 0, bot: "Sandro", version: VERSION, missing,
         claude: await probarClave(env),
         ultimo_resultado: estado ? { valor: estado.valor, fecha: new Date(estado.at).toISOString() } : null,
+        avisos_equipo: { numeros: equipo(env).length, plantilla: !!env.TEAM_TEMPLATE, ultimo: aviso ? { valor: aviso.valor, fecha: new Date(aviso.at).toISOString() } : null },
         formulario: formUrl(env), sheet: !!env.SHEET_ID, memory: env.DB ? "d1" : "temporal"
       });
     }
@@ -530,6 +629,7 @@ export default {
       const v = ch.value ?? {};
       if (env.PHONE_NUMBER_ID && v.metadata?.phone_number_id && v.metadata.phone_number_id !== env.PHONE_NUMBER_ID) continue;
       const nombres = Object.fromEntries((v.contacts ?? []).map((x) => [x.wa_id, x.profile?.name]));
+      for (const s of v.statuses ?? []) tareas.push(() => revisarEntrega(env, s));
       for (const m of v.messages ?? []) tareas.push(() => handleMessage(env, m, nombres[m.from]));
     }
     ctx.waitUntil((async () => {
