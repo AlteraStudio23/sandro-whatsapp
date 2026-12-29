@@ -13,7 +13,7 @@ CREATE INDEX IF NOT EXISTS seen_at ON seen (at);
 CREATE TABLE IF NOT EXISTS leads (
   phone TEXT PRIMARY KEY,
   nombre_wa TEXT,
-  etapa TEXT NOT NULL, -- Curioso, Lead, MQL, SQL o No aplica
+  etapa TEXT NOT NULL, -- Curioso, Lead, MQL, SQL, No aplica o Prueba
   tipo TEXT,
   servicio TEXT,
   empresa TEXT,
@@ -27,4 +27,8 @@ CREATE TABLE IF NOT EXISTS estado (
   clave TEXT PRIMARY KEY,
   valor TEXT NOT NULL,
   at INTEGER NOT NULL
+);
+-- Teléfonos de prueba, como los manda Meta (521... en México): su etapa siempre es Prueba
+CREATE TABLE IF NOT EXISTS pruebas (
+  phone TEXT PRIMARY KEY
 );
