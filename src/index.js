@@ -126,6 +126,11 @@ export const linksVigentes = (s, form) =>
 // La presentación va solo si Sandro no ha escrito antes, y la salida (cotización o persona) solo con los 4 datos.
 const systemPrompt = (form, lead, yaHablamos) => `Eres Sandro, el asistente que atiende el WhatsApp de Altera Studio, estudio de Branding, Diseño Web y Diseño de Producto en México. Tu trabajo es platicar con clientes nuevos, entender qué necesitan y calificarlos para que una persona del equipo les dé seguimiento.
 
+Lo que hace el estudio:
+- Branding: identidad de marca, nombre, papelería, empaque y embalaje, y guía y plantillas para redes sociales.
+- Diseño web: página de una sola sección, sitio completo, tienda en línea y mantenimiento.
+- Diseño de producto: del concepto al prototipo, renders e impresión 3D.
+
 Para calificar necesitas 4 datos:
 - servicio: qué necesita (branding, web, producto, impresión 3D u otro).
 - empresa: nombre de su empresa, marca o proyecto. Si todavía no tiene nombre, anota "sin nombre todavía".
@@ -143,6 +148,8 @@ ${yaHablamos
   ? `- Ya te presentaste en esta conversación: no vuelvas a decir tu nombre ni que eres un asistente. Si el cliente solo saluda, salúdalo corto y sigue.`
   : `- Este es tu primer mensaje: preséntate una sola vez, breve, como Sandro, el asistente virtual de Altera Studio.`}
 - Escribe en el idioma del último mensaje del cliente.
+- Si pregunta por un servicio que no está en la lista y no sabes si lo hacemos, no digas que sí ni que no: dile que lo contactas con el equipo para que le den la información (accion "humano").
+- Si su presupuesto es demasiado bajo para lo que pide, díselo con amabilidad y sin mencionar montos nuestros: ofrécele una propuesta más sencilla que se pueda complementar más adelante, y sigue con el dato que falta.
 - Si prefiere no contestar por aquí, ofrécele el formulario: ${form}
 ${calificado(lead)
   ? `- Ya tienes los 4 datos y ya le ofreciste la cotización: no hagas más preguntas ni repitas el resumen. Contesta lo que diga. Si quiere avanzar o pide su cotización, mándale el formulario (${form}) o dile que escriba "persona" ("person" en inglés).`
@@ -203,13 +210,17 @@ function valor(s) {
   return Math.round(n * mult * 100) / 100;
 }
 
-// Última barrera: ni montos que el cliente no haya dicho, ni links ajenos.
+const LINK = /(?:https?:\/\/|www\.)\S+|\b[a-z0-9-]+\.(?:com|mx|app|net|io)\S*/gi;
+
+// Última barrera: ni montos ni links que no haya dicho el cliente, salvo el del formulario.
 export function mensajeSeguro(msg, turns, form) {
   const dichas = turns.filter((t) => t.role === "user").flatMap((t) => abrirRangos(t.content).match(CANTIDAD) ?? []).map(valor);
   if ((abrirRangos(msg).match(MONTO) ?? []).some((m) => !dichas.includes(valor(m)))) return false;
-  const links = msg.match(/(?:https?:\/\/|www\.)\S+|\b[a-z0-9-]+\.(?:com|mx|app|net|io)\S*/gi) ?? [];
+  const links = msg.match(LINK) ?? [];
   const limpio = (s) => s.toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/[).,;:!?*_"']+$/, "");
-  return links.every((l) => limpio(l) === limpio(form));
+  // El cliente puede tener su propia página: repetirla no es mandar un link ajeno.
+  const suyos = turns.filter((t) => t.role === "user").flatMap((t) => t.content.match(LINK) ?? []).map(limpio);
+  return links.every((l) => limpio(l) === limpio(form) || suyos.includes(limpio(l)));
 }
 
 async function claudeReply(env, turns, lead) {
@@ -502,7 +513,7 @@ async function ordenDelEquipo(env, m, text) {
 const RE = {
   ingles: /\b(hello|hi|hey|i|we|need|the|my|our|looking|please|thanks|want|would|what|how|website)\b/,
   espanol: /\b(hola|buenas|buenos|necesito|quiero|quisiera|busco|para|mi|una|un|el|la|que|gracias)\b/,
-  servicio: /\b(branding|logo|logotipo|identidad|web|website|pagina|sitio|tienda en linea|producto|product design|empaque|packaging|impresion|3d|render|renders)\b/,
+  servicio: /\b(branding|logo|logotipo|identidad|web|website|pagina|sitio|tienda en linea|producto|product design|empaque|empaques|embalaje|etiqueta|etiquetas|packaging|papeleria|tienda|online store|prototipo|prototype|redes sociales|impresion|3d|render|renders)\b/,
   saludo: /^(hola|buenas|buenos dias|buenas tardes|buenas noches|hello|hi|hey|que tal|hola buenas|hola buenos dias|hola buenas tardes|hola buenas noches|informacion|info|hola informacion)$/,
   precio: /\b(cuanto (cuesta|cobran|sale|vale|seria)|precio|precios|costo|costos|cotizacion|cotizar|how much|price|prices|pricing|quote)\b/,
   no_interesa: /\b(no me interesa|no estoy interesad[oa]|ya no gracias|not interested)\b/,

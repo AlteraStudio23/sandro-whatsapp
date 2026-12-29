@@ -617,3 +617,18 @@ test("plantilla y aviso no entregado", async () => {
   assert.equal(h.avisos_equipo.numeros, 2);
   assert(!JSON.stringify(h).includes("442000"), "health es público: sin teléfonos");
 });
+
+test("repetir la página del cliente no bloquea la respuesta", () => {
+  const ok = (m) => W.mensajeSeguro(m, [{ role: "user", content: "vendo en velasluna.mx, quiero otra tienda" }], "wealtera.com/quote");
+  assert(ok("Ya vi que tu tienda es velasluna.mx. ¿Para cuándo la necesitas?"));
+  assert(ok("Pide tu cotización en wealtera.com/quote"));
+  assert(!ok("Mira otra.mx"));
+});
+
+test("preguntas fijas: reconoce tienda, prototipo y empaque como servicio", async () => {
+  claude = caido;
+  for (const [i, t] of ["quiero rehacer mi tienda", "necesito un prototipo", "busco etiquetas para mi salsa"].entries()) {
+    await post("SV" + i, t);
+    assert.match(sent.at(-1), /¿Cómo se llama tu empresa/, t);
+  }
+});
