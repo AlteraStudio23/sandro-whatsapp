@@ -9,6 +9,7 @@ const db = new DatabaseSync(":memory:");
 const st = (sql, a = []) => ({
   bind: (...x) => st(sql, x),
   first: async () => db.prepare(sql).get(...a) ?? null,
+  all: async () => ({ results: db.prepare(sql).all(...a) }),
   run: async () => ({ meta: { changes: Number(db.prepare(sql).run(...a).changes) } }),
 });
 const DB = {
@@ -19,6 +20,7 @@ const DB = {
 };
 // D1/SQLite: parámetros ?1 repetidos
 let sent = [],
+  avisos = [],
   calls = [],
   headers = [],
   hojas = [],
@@ -31,6 +33,7 @@ globalThis.fetch = async (u, o = {}) => {
   if (u.includes("graph.facebook")) {
     const b = JSON.parse(o.body);
     if (b.type === "text") sent.push(b.text.body);
+    if (b.type === "interactive" || b.type === "template") avisos.push(b);
     return new Response("{}");
   }
   if (u.includes("docs.google")) {
@@ -233,7 +236,7 @@ test("proveedor, audio, firma, health", async () => {
   assert.match(sent.at(-1), /connect you/);
   assert.equal((await W.default.fetch(new Request("https://a/webhook", { method: "POST", body: "{}" }), env, {})).status, 401);
   const h = await (await W.default.fetch(new Request("https://a/health"), env, {})).json();
-  assert.equal(h.version, 3.1);
+  assert.equal(h.version, 3.2);
   assert.equal(h.claude, "clave válida");
   assert.equal(h.memory, "d1");
 });
@@ -539,4 +542,71 @@ test("preguntas fijas: 'persona' no se ofrece antes de tener los 4 datos", async
     await post(de, de === "ZE" ? "enero" : "in january");
     assert.match(sent.at(-1), /wealtera\.com\/quote[\s\S]*"person/);
   }
+});
+
+const pausa = (p) => db.prepare("select handoff_until h from convos where phone=?").get(p).h;
+const boton = (id) => ({ type: "interactive", text: undefined, interactive: { button_reply: { id, title: "Reactivar a Sandro" } } });
+
+test("sin TEAM_PHONES no se avisa a nadie", () => assert.equal(avisos.length, 0));
+
+test("aviso al equipo y reactivación con el botón", async () => {
+  env.TEAM_PHONES = "+52 442 000 0001, 524420000002";
+  claude = () => R("hola");
+  await post("5215550000001", "hola");
+  assert.equal(avisos.length, 0, "sin pase no hay aviso");
+  await post("5215550000001", "persona");
+  assert.deepEqual(avisos.map((a) => a.to), ["524420000001", "524420000002"]);
+  assert.match(avisos[0].interactive.body.text, /Cliente: N\nTeléfono: \+525550000001\nMotivo: Pidió hablar/);
+  await post("5215550000001", "sigo aquí");
+  assert.equal(avisos.length, 2, "un solo aviso por pase");
+
+  const { id } = avisos[0].interactive.action.buttons[0].reply;
+  // Un cliente no puede usar la orden.
+  await post("5215559999999", "", boton(id));
+  assert(pausa("5215550000001") > Date.now());
+  // Meta manda el celular del equipo como 521….
+  await post("5214420000001", "", boton(id));
+  assert.equal(pausa("5215550000001"), 0);
+  assert.match(sent.at(-1), /vuelve a contestar a \+525550000001/);
+  claude = () => R("de vuelta");
+  await post("5215550000001", "hola?");
+  assert.equal(sent.at(-1), "de vuelta");
+  await post("5214420000001", "", boton(id));
+  assert.match(sent.at(-1), /no está en pausa/);
+});
+
+test("órdenes escritas: pausados y activar", async () => {
+  avisos = [];
+  await post("5215550000003", "", { type: "audio", text: undefined });
+  assert.match(avisos[0].interactive.body.text, /Motivo: Mandó un audio/);
+  await post("5214420000002", "Pausados");
+  assert.match(sent.at(-1), /\+525550000003 \(faltan 120 min\)/);
+  await post("5214420000002", "activar 555 000 0003");
+  assert.equal(pausa("5215550000003"), 0);
+  await post("5215550000003", "persona");
+  env.APP_SECRET = "";
+  claude = () => R("normal");
+  await post("5214420000002", "activar 5550000003");
+  env.APP_SECRET = "s";
+  assert(pausa("5215550000003") > Date.now(), "sin firma no hay órdenes");
+});
+
+test("plantilla y aviso no entregado", async () => {
+  avisos = [];
+  env.TEAM_TEMPLATE = "sandro_aviso";
+  claude = () => R("Gracias", { accion: "humano", servicio: "web", empresa: "Lumen\nMX", presupuesto: "30000", fecha: "enero" });
+  await post("5215550000004", "todo junto");
+  const [cuerpo, btn] = avisos[0].template.components;
+  assert.deepEqual(cuerpo.parameters.map((x) => x.text), ["N", "+525550000004", "Necesita que lo atienda una persona", "servicio: web · empresa: Lumen MX · presupuesto: 30000 · fecha: enero"]);
+  await post("5214420000001", "", { type: "button", text: undefined, button: { text: "Reactivar a Sandro", payload: btn.parameters[0].payload } });
+  assert.equal(pausa("5215550000004"), 0);
+
+  const raw = JSON.stringify({ entry: [{ changes: [{ value: { statuses: [{ status: "failed", recipient_id: "5214420000001", errors: [{ code: 131047, title: "Re-engagement message" }] }] } }] }] });
+  let p;
+  await W.default.fetch(new Request("https://a/webhook", { method: "POST", body: raw, headers: { "x-hub-signature-256": "sha256=" + createHmac("sha256", "s").update(raw).digest("hex") } }), env, { waitUntil: (x) => (p = x) });
+  await p;
+  const h = await (await W.default.fetch(new Request("https://a/health"), env, {})).json();
+  assert.match(h.avisos_equipo.ultimo.valor, /131047/);
+  assert.equal(h.avisos_equipo.numeros, 2);
+  assert(!JSON.stringify(h).includes("442000"), "health es público: sin teléfonos");
 });

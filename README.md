@@ -17,6 +17,24 @@ Para repetir una prueba, escribe `reiniciar sandro` desde el mismo teléfono.
 Los teléfonos de la tabla `pruebas` reciben las mismas respuestas, pero quedan con etapa Prueba y no cuentan como posibles clientes. Se agregan solo en D1, nunca aquí, porque el repositorio es público: `INSERT INTO pruebas VALUES ('521XXXXXXXXXX')`.
 El link del formulario se cambia con la variable opcional `FORM_URL`.
 
+## Avisos al equipo
+
+Cada vez que Sandro pasa un chat, manda un WhatsApp a los números de `TEAM_PHONES` con el cliente, su teléfono, el motivo y los datos que dio.
+Sin `TEAM_PHONES` no avisa a nadie. Se configura en el Worker → **Settings → Variables and Secrets**:
+
+- `TEAM_PHONES` (como *Secret*, el repositorio es público): números con lada de país, separados por coma.
+- `TEAM_TEMPLATE`: nombre de la plantilla de Meta para el aviso. Sin ella, WhatsApp solo entrega el aviso si ese número le escribió a Sandro en las últimas 24 horas.
+- `TEAM_TEMPLATE_LANG`: idioma de la plantilla; si falta, `es_MX`.
+
+La plantilla lleva 4 variables en el cuerpo (cliente, teléfono, motivo, detalle) y un botón de respuesta rápida "Reactivar a Sandro".
+
+Para que Sandro vuelva a contestar antes de que termine la pausa, desde un número del equipo:
+
+- toca **Reactivar a Sandro** en el aviso, o
+- escribe `activar 4421234567`. Con `pausados` ves la lista de chats en pausa.
+
+Estas órdenes necesitan `APP_SECRET`. `/health` muestra en `avisos_equipo` si el último aviso se entregó.
+
 ## Desplegar (gratis)
 
 1. Cloudflare → **Workers & Pages → Create → Import a repository** → elige este repositorio y despliega.
