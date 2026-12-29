@@ -452,3 +452,25 @@ test("hoja caída o vacía desde el arranque: Sandro contesta igual", async () =
     assert.match(sent.at(-1), /Soy Sandro/);
   }
 });
+
+test("mensajeSeguro: compara cantidades completas, no pedazos", () => {
+  const ok = (cliente, bot) => W.mensajeSeguro(bot, [{ role: "user", content: cliente }], "wealtera.com/quote");
+  for (const [cliente, bot] of [
+    ["tengo $30,000", "Cuesta $3,000"],
+    ["tengo $30,000", "Cuesta $30"],
+    ["tengo $30,000", "Son 300 pesos"],
+    ["tengo 30 mil", "Cuesta $30 mil 000, o sea $300,000"],
+    ["tengo 5", "Cuesta $5 mil"],
+    ["somos 3, tel 4421375140", "Cuesta $1,375"],
+  ]) assert(!ok(cliente, bot), `debe bloquear: ${cliente} → ${bot}`);
+  for (const [cliente, bot] of [
+    ["tengo $30,000", "Entendí $30,000.00 MXN."],
+    ["30000", "Entendí 30 mil"],
+    ["30 mil", "Entendí $30,000"],
+    ["30k", "Entendí $30 mil"],
+    ["30 000 pesos", "Entendí $30,000"],
+    ["entre 30 y 50 mil", "Entendí de $30,000 a $50,000"],
+    ["30-50k", "Entendí de 30 a 50 mil"],
+    ["2 millones", "Entendí $2,000,000"],
+  ]) assert(ok(cliente, bot), `debe permitir: ${cliente} → ${bot}`);
+});
