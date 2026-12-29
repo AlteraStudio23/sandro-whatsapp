@@ -271,7 +271,8 @@ async function ensureSchema(env) {
     "CREATE TABLE IF NOT EXISTS seen (id TEXT PRIMARY KEY, at INTEGER NOT NULL)",
     "CREATE INDEX IF NOT EXISTS seen_at ON seen (at)",
     "CREATE TABLE IF NOT EXISTS leads (phone TEXT PRIMARY KEY, nombre_wa TEXT, etapa TEXT NOT NULL, tipo TEXT, servicio TEXT, empresa TEXT, presupuesto TEXT, fecha TEXT, pidio_persona INTEGER NOT NULL DEFAULT 0, creado_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS estado (clave TEXT PRIMARY KEY, valor TEXT NOT NULL, at INTEGER NOT NULL)"
+    "CREATE TABLE IF NOT EXISTS estado (clave TEXT PRIMARY KEY, valor TEXT NOT NULL, at INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS pruebas (phone TEXT PRIMARY KEY)"
   ].map((s) => env.DB.prepare(s)));
   schemaReady = true;
 }
@@ -307,8 +308,13 @@ async function loadLead(env, phone) {
   return (await env.DB.prepare("SELECT * FROM leads WHERE phone = ?").bind(phone).first()) ?? {};
 }
 
+// Teléfonos de la tabla `pruebas`: Sandro les contesta igual, pero no cuentan como posibles clientes.
+async function esPrueba(env, phone) {
+  return !!env.DB && !!(await env.DB.prepare("SELECT 1 AS si FROM pruebas WHERE phone = ?").bind(phone).first());
+}
+
 async function saveLead(env, phone, nombre, lead) {
-  lead.etapa = etapa(lead);
+  lead.etapa = await esPrueba(env, phone) ? "Prueba" : etapa(lead);
   if (!env.DB) { mem.leads.set(phone, { ...lead, phone }); return; }
   await env.DB.prepare(`INSERT INTO leads (phone, nombre_wa, etapa, tipo, servicio, empresa, presupuesto, fecha, pidio_persona, creado_at, updated_at)
     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)
