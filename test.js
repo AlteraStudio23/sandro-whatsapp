@@ -222,3 +222,24 @@ test("historial v2 ignorado y reinicio", async () => {
   assert.equal(sent.at(-1), "nuevo");
   assert(lead("B"));
 });
+
+const webhook = (e, headers = {}, raw = "{}") =>
+  W.default.fetch(new Request("https://a/webhook", { method: "POST", headers, body: raw }), e, { waitUntil() {} });
+const firma = (secreto, raw = "{}") => ({ "x-hub-signature-256": "sha256=" + createHmac("sha256", secreto).update(raw).digest("hex") });
+
+test("sin APP_SECRET rechaza todo y /health lo avisa", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const { APP_SECRET, ...sin } = env;
+  assert.equal((await webhook(sin)).status, 503);
+  assert.equal((await webhook(sin, firma("s"))).status, 503);
+  const h = await (await W.default.fetch(new Request("https://a/health"), sin, {})).json();
+  assert.equal(h.ok, false);
+  assert(h.missing.includes("APP_SECRET"));
+});
+
+test("con APP_SECRET solo acepta la firma correcta", async () => {
+  assert.equal((await webhook(env, firma("s"))).status, 200);
+  assert.equal((await webhook(env)).status, 401);
+  assert.equal((await webhook(env, firma("otra"))).status, 401);
+  assert.equal((await webhook(env, firma("s", "otro cuerpo"))).status, 401);
+});
