@@ -23,7 +23,7 @@ El link del formulario se cambia con la variable opcional `FORM_URL`.
 2. En el Worker → **Settings → Variables and Secrets**, agrega como *Secret*:
    - `VERIFY_TOKEN`: una frase larga aleatoria (la misma va en Meta).
    - `WHATSAPP_TOKEN`: token de usuario del sistema de Meta, solo con la app y la cuenta de WhatsApp de Altera.
-   - `APP_SECRET`: App Dashboard de Meta → Configuración → Básica → Clave secreta de la app.
+   - `APP_SECRET`: App Dashboard de Meta → Configuración → Básica → Clave secreta de la app. Obligatoria: sin ella el bot rechaza todos los mensajes.
    - `ANTHROPIC_API_KEY`: sin ella usa las preguntas fijas. Ponle un tope de gasto mensual.
 3. Abre `https://sandro-whatsapp.<tu-subdominio>.workers.dev/health`. Debe decir `"ok": true`, `"memory": "d1"` y `"claude": "clave válida"`.
 4. En Meta, configura el webhook de la app:

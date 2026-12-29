@@ -363,7 +363,6 @@ const sendText = (env, to, body) => graph(env, { to, type: "text", text: { body,
 const markRead = (env, id) => graph(env, { status: "read", message_id: id });
 
 async function validSignature(env, raw, header) {
-  if (!env.APP_SECRET) return true;
   if (!header?.startsWith("sha256=")) return false;
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(env.APP_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const hex = [...new Uint8Array(await crypto.subtle.sign("HMAC", key, raw))].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -506,7 +505,7 @@ export default {
   async fetch(req, env, ctx) {
     const url = new URL(req.url);
     if (url.pathname === "/" || url.pathname === "/health") {
-      const missing = ["VERIFY_TOKEN", "WHATSAPP_TOKEN", "PHONE_NUMBER_ID"].filter((k) => !env[k]);
+      const missing = ["VERIFY_TOKEN", "WHATSAPP_TOKEN", "APP_SECRET", "PHONE_NUMBER_ID"].filter((k) => !env[k]);
       const estado = await leerEstado(env).catch(() => null);
       return Response.json({
         ok: missing.length === 0, bot: "Sandro", version: VERSION, missing,
@@ -521,6 +520,11 @@ export default {
       return ok ? new Response(url.searchParams.get("hub.challenge") ?? "") : new Response("Forbidden", { status: 403 });
     }
     if (req.method !== "POST") return new Response("Method not allowed", { status: 405 });
+    // Sin APP_SECRET no se puede saber si el mensaje viene de Meta: se rechaza todo.
+    if (!env.APP_SECRET) {
+      console.error("Falta APP_SECRET: se rechazan todos los mensajes.");
+      return new Response("Webhook not configured", { status: 503 });
+    }
     const raw = new Uint8Array(await req.arrayBuffer());
     if (!await validSignature(env, raw, req.headers.get("x-hub-signature-256"))) return new Response("Bad signature", { status: 401 });
     let body;
