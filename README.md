@@ -6,8 +6,8 @@ Corre en **Cloudflare Workers** (plan gratuito, no se duerme) y guarda conversac
 ## Cómo decide qué responder
 
 1. **Claude** (con `ANTHROPIC_API_KEY`) platica con el cliente y pide 4 datos, uno por uno: servicio, empresa, presupuesto y fecha.
-   Nunca da precios; el código bloquea montos y links que no correspondan.
-   Se presenta una sola vez. Con los 4 datos invita a pedir la cotización en el formulario y, solo ahí, ofrece hablar con una persona.
+   Nunca escribe precios: si preguntan, manda la guía de paquetes en PDF. El código bloquea montos y links que no correspondan.
+   Se presenta una sola vez. Con los 4 datos ofrece agendar una llamada y, solo ahí, menciona el formulario o hablar con una persona.
 2. **Preguntas fijas**: si Claude falla (clave, saldo o conexión), hace las mismas 4 preguntas con textos incluidos en el código, en español o inglés.
    La hoja [AlteraBotConfig](https://docs.google.com/spreadsheets/d/1zCXwmkEySkWZCtQ6N12eOVEpWDuu-nGoBHFKsZAFrSE) solo se usa para respuestas propias (con un `INTENT` distinto a los del embudo) cuando el mensaje es exactamente esa palabra.
 3. **Pasa a una persona** cuando el cliente la pide, tiene una queja, manda audio o imagen, o es proveedor. Entonces se calla `HANDOFF_HOURS` horas.
@@ -17,9 +17,26 @@ Para repetir una prueba, escribe `reiniciar sandro` desde el mismo teléfono.
 Los teléfonos de la tabla `pruebas` reciben las mismas respuestas, pero quedan con etapa Prueba y no cuentan como posibles clientes. Se agregan solo en D1, nunca aquí, porque el repositorio es público: `INSERT INTO pruebas VALUES ('521XXXXXXXXXX')`.
 El link del formulario se cambia con la variable opcional `FORM_URL`.
 
+## Guía de paquetes
+
+`GUIA_URL`: link público y directo al PDF. WhatsApp lo descarga y lo manda como archivo. Para cambiar la guía, reemplaza el archivo o el link; no hace falta tocar el código. Sin ella, Sandro dice que el costo depende del alcance.
+`MINIMOS`: presupuestos mínimos por servicio, en texto. Solo le sirven a Sandro para notar un presupuesto muy bajo; nunca los dice.
+
+## Agenda
+
+Sandro ofrece los horarios libres del calendario y crea la llamada con link de Meet. Usa un script de Google (`agenda/`) que corre en la cuenta dueña del calendario:
+
+1. En [script.google.com](https://script.google.com), con la cuenta del estudio, crea un proyecto y pega `Codigo.gs`. En **Configuración del proyecto** activa "Mostrar el archivo de manifiesto" y pega `appsscript.json`.
+2. Ejecuta la función `instalar`, acepta los permisos y copia la clave que aparece en el registro.
+3. **Implementar → Nueva implementación → Aplicación web** (ejecutar como: tú; acceso: cualquier persona). Copia el link que termina en `/exec`.
+4. En el Worker agrega como *Secret* `AGENDA_URL` (el link) y `AGENDA_CLAVE` (la clave).
+
+Días, horas, duración y anticipación se cambian en `HORARIO`, al inicio de `Codigo.gs`. Lo que esté ocupado en el calendario no se ofrece.
+Sin `AGENDA_URL`, Sandro invita a llenar el formulario y pasa al equipo a quien pida una llamada.
+
 ## Avisos al equipo
 
-Cada vez que Sandro pasa un chat, manda un WhatsApp a los números de `TEAM_PHONES` con el cliente, su teléfono, el motivo y los datos que dio.
+Cada vez que Sandro pasa un chat o agenda una llamada, manda un WhatsApp a los números de `TEAM_PHONES` con el cliente, su teléfono, el motivo y los datos que dio.
 Sin `TEAM_PHONES` no avisa a nadie. Se configura en el Worker → **Settings → Variables and Secrets**:
 
 - `TEAM_PHONES` (como *Secret*, el repositorio es público): números con lada de país, separados por coma.

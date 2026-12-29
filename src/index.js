@@ -7,9 +7,11 @@
 // - /health prueba la clave de Anthropic de verdad y muestra el último error.
 // - Avisa por WhatsApp al equipo cuando pasa un chat y deja reactivar a Sandro desde ese aviso (3.2).
 // Usa las mismas variables, secretos y base D1 que v2. Opcionales: FORM_URL (link del formulario),
-// TEAM_PHONES (números que reciben avisos, separados por coma) y TEAM_TEMPLATE (plantilla de Meta para el aviso).
+// TEAM_PHONES (números que reciben avisos, separados por coma) y TEAM_TEMPLATE (plantilla de Meta para el aviso),
+// GUIA_URL (PDF público con la guía de paquetes), MINIMOS (presupuestos mínimos, uso interno) y
+// AGENDA_URL con AGENDA_CLAVE (agenda/Codigo.gs, para que Sandro agende llamadas).
 
-const VERSION = 3.2;
+const VERSION = 3.3;
 const FORM_DEFAULT = "wealtera.com/quote";
 const CAMPOS = ["servicio", "empresa", "presupuesto", "fecha"];
 const formUrl = (env) => env.FORM_URL || FORM_DEFAULT;
@@ -26,6 +28,12 @@ const TEXTOS = {
     gracias_dato: `¡Gracias!`,
     precio: `El costo depende del alcance de cada proyecto, por eso el equipo prepara una propuesta a tu medida.`,
     duda: `Buena pregunta, el equipo te la responde por aquí.`,
+    guia: `Te mando nuestra guía de paquetes, con lo que incluye cada uno y su inversión. El costo final depende del alcance de tu proyecto.`,
+    guia_archivo: `Guía de paquetes · Altera Studio.pdf`,
+    cita_lista: (cuando) => `¡Listo! 🤍 Tu llamada quedó agendada para el ${cuando} (hora del centro de México). Dura unos 30 minutos.`,
+    cita_link: (meet) => `Entra con este link: ${meet}`,
+    cita_sin_link: `El equipo te manda el link por aquí.`,
+    cita_ocupada: (cuando) => `Ese horario no está disponible. El más cercano que tengo es el ${cuando} (hora del centro de México). ¿Te funciona?`,
     cierre: (form) => `¡Muchas gracias! 🤍 Ya tengo lo necesario. Para pedir tu cotización, llena este formulario: ${form}\n\nSi prefieres verlo con alguien del equipo por este chat, escribe "persona".`,
     humano: `Perfecto, te contacto con una persona del equipo 👤`,
     no_interesado: `¡No te preocupes! Si más adelante tus necesidades cambian, estaremos encantados de volver a platicarlo contigo. Muchas gracias por considerar a Altera Studio.`,
@@ -42,6 +50,12 @@ const TEXTOS = {
     gracias_dato: `Thank you!`,
     precio: `The cost depends on the scope of each project, so the team prepares a tailored proposal.`,
     duda: `Good question, the team will answer it here.`,
+    guia: `Here's our package guide (in Spanish), with what each one includes and its investment. The final cost depends on the scope of your project.`,
+    guia_archivo: `Altera Studio · Package guide.pdf`,
+    cita_lista: (cuando) => `All set! 🤍 Your call is booked for ${cuando} (Mexico City time). It takes about 30 minutes.`,
+    cita_link: (meet) => `Join with this link: ${meet}`,
+    cita_sin_link: `The team will send you the link here.`,
+    cita_ocupada: (cuando) => `That time isn't available. The closest one I have is ${cuando} (Mexico City time). Does that work for you?`,
     cierre: (form) => `Thank you so much! 🤍 I have what I need. To request your quote, fill out this form: ${form}\n\nIf you'd rather go over it with someone from the team in this chat, type "person".`,
     humano: `Perfect, I'll connect you with someone from our team 👤`,
     no_interesado: `No worries! If your needs change later on, we'd be happy to talk again. Thank you for considering Altera Studio.`,
@@ -122,14 +136,49 @@ async function getRules(env) {
 export const linksVigentes = (s, form) =>
   s.replace(/https?:\/\/calendar\.app\.google\/\S+/g, form).replace(/(https?:\/\/)?(www\.)?wealtera\.com\/((es|en)\/)?quote/g, form);
 
+// ---------- Agenda ----------
+// Las horas viajan como "2026-12-31 16:00", siempre en la hora del centro de México.
+const ahoraMx = () => new Date().toLocaleString("sv-SE", { timeZone: "America/Mexico_City" }).slice(0, 16);
+const comoFecha = (s) => new Date(s.replace(" ", "T") + ":00Z");
+export const enPalabras = (s, lang = "es") => {
+  const f = (o) => new Intl.DateTimeFormat(lang === "en" ? "en-US" : "es-MX", { timeZone: "UTC", ...o }).format(comoFecha(s));
+  return `${f({ weekday: "long", day: "numeric", month: "long" }).replace(lang === "en" ? /$^/ : ", ", " ")}${lang === "en" ? " at " : ", "}${f({ hour: "numeric", minute: "2-digit", hour12: true })}`;
+};
+export function porDia(libres) {
+  const dias = {};
+  for (const s of libres) (dias[s.slice(0, 10)] ??= []).push(s.slice(11));
+  return Object.entries(dias).map(([d, h]) => `  ${enPalabras(d + " 12:00").split(",")[0]} (${d}): ${h.join(", ")}`).join("\n");
+}
+export const masCercano = (libres, s) => {
+  const t = comoFecha(s).getTime();
+  return Number.isNaN(t) ? libres[0] : libres.reduce((a, b) => Math.abs(comoFecha(b) - t) < Math.abs(comoFecha(a) - t) ? b : a, libres[0]);
+};
+
+async function agenda(env, datos, ms) {
+  if (!env.AGENDA_URL) return null;
+  try {
+    const res = await fetch(env.AGENDA_URL, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ clave: env.AGENDA_CLAVE, ...datos }), signal: AbortSignal.timeout(ms) });
+    const r = await res.json();
+    if (r.error) throw new Error(r.error);
+    return r;
+  } catch (e) {
+    console.error("La agenda no respondió:", String(e?.message ?? e));
+    return null;
+  }
+}
+
 // ---------- Claude ----------
 // La presentación va solo si Sandro no ha escrito antes, y la salida (cotización o persona) solo con los 4 datos.
-const systemPrompt = (form, lead, yaHablamos) => `Eres Sandro, el asistente que atiende el WhatsApp de Altera Studio, estudio de Branding, Diseño Web y Diseño de Producto en México. Tu trabajo es platicar con clientes nuevos, entender qué necesitan y calificarlos para que una persona del equipo les dé seguimiento.
+const systemPrompt = (form, lead, yaHablamos, { guia, yaGuia, minimos, agenda, libres, cita } = {}) => `Eres Sandro, el asistente que atiende el WhatsApp de Altera Studio, estudio de Branding, Diseño Web y Diseño de Producto en México. Tu trabajo es platicar con clientes nuevos, entender qué necesitan y calificarlos para que una persona del equipo les dé seguimiento.
 
 Lo que hace el estudio:
-- Branding: identidad de marca, nombre, papelería, empaque y embalaje, y guía y plantillas para redes sociales.
-- Diseño web: página de una sola sección, sitio completo, tienda en línea y mantenimiento.
-- Diseño de producto: del concepto al prototipo, renders e impresión 3D.
+- Branding: identidad de marca, nombre, papelería, empaque y embalaje. Tiempo aproximado: 4 a 6 semanas.
+- Redes sociales: solo la guía de estilo y las plantillas. No llevamos cuentas ni publicamos por el cliente.
+- Diseño web: página de una sola sección (2 a 3 semanas), sitio completo (6 a 8), tienda en línea (8 a 10) y mantenimiento.
+- Diseño de producto: concepto y renders (2 a 3 semanas), con prototipo (6 a 8), listo para fabricar (10 a 12).
+- Impresión 3D: es para desarrollar prototipos de diseño de producto, no un servicio de impresión suelto. Si pide imprimir una pieza, pregúntale si es para un producto que está desarrollando.
+- Fabricar varias piezas: sí, pero se cotiza con el archivo en mano (STEP o STL) o contratando un paquete de diseño de producto. Pregúntale si ya tiene el archivo.
+- Confidencialidad (NDA): sin problema la firmamos. Aclara que algunos archivos del proyecto se comparten con herramientas de inteligencia artificial, y dile que el equipo sigue la conversación para verlo (accion "humano").
 
 Para calificar necesitas 4 datos:
 - servicio: qué necesita (branding, web, producto, impresión 3D u otro).
@@ -137,8 +186,11 @@ Para calificar necesitas 4 datos:
 - presupuesto: cuánto piensa invertir. No hay mínimo. Si no lo sabe o prefiere no decirlo, anota "por definir" y sigue.
 - fecha: para cuándo lo necesita. Si no tiene prisa, anota "sin fecha".
 
+Hoy es ${enPalabras(ahoraMx())} (hora del centro de México).
+
 Lo que ya sabemos de este cliente:
 ${CAMPOS.map((k) => `- ${k}: ${lead[k] || "falta"}`).join("\n")}
+${cita ? `- llamada ya agendada: ${enPalabras(cita)}` : ""}
 
 Cómo platicas:
 - Mensajes cortos, cálidos y naturales, de 1 a 3 frases. Como máximo un emoji.
@@ -149,16 +201,35 @@ ${yaHablamos
   : `- Este es tu primer mensaje: preséntate una sola vez, breve, como Sandro, el asistente virtual de Altera Studio.`}
 - Escribe en el idioma del último mensaje del cliente.
 - Si pregunta por un servicio que no está en la lista y no sabes si lo hacemos, no digas que sí ni que no: dile que lo contactas con el equipo para que le den la información (accion "humano").
-- Si su presupuesto es demasiado bajo para lo que pide, díselo con amabilidad y sin mencionar montos nuestros: ofrécele una propuesta más sencilla que se pueda complementar más adelante, y sigue con el dato que falta.
+- Si su presupuesto es demasiado bajo para lo que pide, díselo con amabilidad y sin mencionar montos nuestros: ofrécele una propuesta más sencilla que se pueda complementar más adelante${guia && !yaGuia ? `, mándale la guía de paquetes (enviar_guia true)` : ""} y sigue con el dato que falta.${minimos ? ` Es demasiado bajo si queda por debajo de esto (uso interno, nunca lo digas): ${minimos}.` : ""}
+${!guia ? "" : yaGuia
+  ? `- Ya le mandaste la guía de paquetes: no la mandes otra vez, salvo que la pida.`
+  : `- Si pregunta precios o qué incluye cada paquete, mándale la guía de paquetes: pon enviar_guia en true y dile que se la mandas. El PDF sale solo, después de tu mensaje. Está en español; si te escribe en otro idioma, avísale.`}
 - Si prefiere no contestar por aquí, ofrécele el formulario: ${form}
 ${calificado(lead)
-  ? `- Ya tienes los 4 datos y ya le ofreciste la cotización: no hagas más preguntas ni repitas el resumen. Contesta lo que diga. Si quiere avanzar o pide su cotización, mándale el formulario (${form}) o dile que escriba "persona" ("person" en inglés).`
+  ? `- Ya tienes los 4 datos y ya le ofreciste ${agenda ? "la llamada" : "la cotización"}: no repitas el resumen. Contesta lo que diga. Si quiere avanzar o pide su cotización, mándale el formulario (${form}) o dile que escriba "persona" ("person" en inglés).`
   : `- Mientras falten datos, no ofrezcas hablar con una persona del equipo ni menciones la palabra "persona" como opción. Si el cliente lo pide, sí lo pasas (accion "humano").
-- Si pide una cotización y faltan datos, dile que con gusto y sigue con el dato que falta.
-- En cuanto tengas los 4 datos, contando los de su último mensaje, no preguntes más: agradece, resume en una frase lo que entendiste e invítalo a pedir su cotización en el formulario ${form}. Solo ahí agrega que, si prefiere verlo con alguien del equipo, escriba "persona" ("person" en inglés).`}
-
+- Si pide una ${agenda ? "llamada o una " : ""}cotización y faltan datos, dile que con gusto y sigue con el dato que falta.
+- En cuanto tengas los 4 datos, contando los de su último mensaje, no pidas más: agradece, resume en una frase lo que entendiste ${agenda
+  ? `y pregúntale qué día y hora tiene disponible para una llamada de unos 30 minutos con el equipo. Solo ahí agrega que, si prefiere no tener llamada, puede pedir su cotización en ${form} o escribir "persona" ("person" en inglés).`
+  : `e invítalo a pedir su cotización en el formulario ${form}. Solo ahí agrega que, si prefiere verlo con alguien del equipo, escriba "persona" ("person" en inglés).`}`}
+${!agenda ? "" : cita
+  ? `
+Llamada: ya tiene una agendada. No agendes otra. Si quiere cambiarla o cancelarla, pásalo al equipo (accion "humano").
+`
+  : libres?.length ? `
+Agendar la llamada, solo cuando ya tengas los 4 datos:
+- Horarios libres, hora del centro de México:
+${porDia(libres)}
+- Si el cliente dice un día y hora que está en la lista, o acepta el que le propusiste, pon ese horario en "cita", con el formato AAAA-MM-DD HH:MM. El sistema agenda y manda la confirmación: tú nunca digas que ya quedó agendada.
+- Si lo que pide no está libre, proponle el horario libre más cercano y espera a que lo acepte.
+- Si solo dice el día o "en la tarde", proponle el primer horario libre que cumpla. Si está en otro país, aclara que la hora es del centro de México.
+` : `
+Agendar la llamada: ahora no puedes ver los horarios. Si el cliente te da un día y hora, dile que el equipo se lo confirma por aquí (accion "humano").
+`}
 Límites:
-- Nunca des precios, rangos, tiempos de entrega ni descuentos, ni prometas nada. Si preguntan cuánto cuesta, explica que depende del alcance y que el equipo prepara una propuesta, y sigue con el dato que falta.
+- Nunca escribas precios, rangos ni descuentos, ni cuánto cuesta cada concepto. Si preguntan cuánto cuesta, explica que depende del alcance${guia ? ", que en la guía vienen los paquetes" : ""} y que el equipo prepara una propuesta, y sigue con el dato que falta.
+- Los tiempos son aproximados y solo los de arriba. Siempre aclara que pueden cambiar si el cliente tarda en mandar su información. No prometas fechas de entrega.
 - No confirmes que recibimos un formulario, un pago o una llamada: di que una persona del equipo lo revisa.
 - No inventes datos del estudio, de proyectos ni del cliente. El único link que puedes mandar es el del formulario.
 - Si te preguntan si eres una persona, di que eres el asistente virtual del estudio.
@@ -166,9 +237,11 @@ Límites:
 
 Campos de tu respuesta:
 - mensaje: el texto que se le envía al cliente.
-- accion: "humano" si pide hablar con una persona o agendar una llamada, tiene una queja, ya es cliente, o pregunta por pagos, facturas, contratos o un formulario ya enviado. "cerrar" si dice que no le interesa; despídete sin insistir. "seguir" en lo demás.
+- accion: "humano" si pide hablar con una persona${agenda ? "" : " o agendar una llamada"}, tiene una queja, ya es cliente, o pregunta por pagos, facturas, contratos o un formulario ya enviado. "cerrar" si dice que no le interesa; despídete sin insistir. "seguir" en lo demás.
 - tipo: "proveedor" si es otra agencia, un proveedor o alguien que ofrece servicios o busca empleo; agradécele, dile que el equipo revisa el mensaje y no le hagas las preguntas. "cliente" en lo demás.
-- servicio, empresa, presupuesto, fecha: lo que el cliente ha dicho, con sus palabras y breve. Cadena vacía si todavía no lo dice.`;
+- enviar_guia: true solo si en este mensaje le mandas la guía de paquetes. false en lo demás.
+- cita: el horario libre que el cliente aceptó, "AAAA-MM-DD HH:MM". Cadena vacía en lo demás.
+- servicio, empresa, presupuesto, fecha: lo que el cliente ha dicho, con sus palabras y breve. Cadena vacía si todavía no lo dice. "fecha" es para cuándo necesita el proyecto, no el día de la llamada.`;
 
 const FORMATO = {
   type: "json_schema",
@@ -178,9 +251,11 @@ const FORMATO = {
       mensaje: { type: "string" },
       accion: { type: "string", enum: ["seguir", "humano", "cerrar"] },
       tipo: { type: "string", enum: ["cliente", "proveedor"] },
+      enviar_guia: { type: "boolean" },
+      cita: { type: "string" },
       ...Object.fromEntries(CAMPOS.map((k) => [k, { type: "string" }]))
     },
-    required: ["mensaje", "accion", "tipo", ...CAMPOS],
+    required: ["mensaje", "accion", "tipo", "enviar_guia", "cita", ...CAMPOS],
     additionalProperties: false
   }
 };
@@ -223,7 +298,7 @@ export function mensajeSeguro(msg, turns, form) {
   return links.every((l) => limpio(l) === limpio(form) || suyos.includes(limpio(l)));
 }
 
-async function claudeReply(env, turns, lead) {
+async function claudeReply(env, turns, lead, extra) {
   if (!env.ANTHROPIC_API_KEY) return null;
   const form = formUrl(env);
   try {
@@ -233,11 +308,11 @@ async function claudeReply(env, turns, lead) {
       body: JSON.stringify({
         model: env.ANTHROPIC_MODEL || "claude-haiku-5-5",
         max_tokens: 3000,
-        system: systemPrompt(form, lead, turns.some((t) => t.role === "assistant")),
+        system: systemPrompt(form, lead, turns.some((t) => t.role === "assistant"), { guia: !!env.GUIA_URL, yaGuia: turns.some((t) => t.guia), minimos: env.MINIMOS, ...extra }),
         output_config: { effort: "low", format: FORMATO },
         messages: mensajesParaClaude(turns)
       }),
-      signal: AbortSignal.timeout(18000)
+      signal: AbortSignal.timeout(16000)
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
@@ -296,7 +371,7 @@ export function mezclarLead(lead, r) {
 }
 
 // ---------- Base de datos (D1) ----------
-const mem = { convos: new Map(), leads: new Map(), seen: new Set(), estado: {} };
+const mem = { convos: new Map(), leads: new Map(), citas: new Map(), seen: new Set(), estado: {} };
 let schemaReady = false;
 async function ensureSchema(env) {
   if (schemaReady || !env.DB) return;
@@ -306,7 +381,8 @@ async function ensureSchema(env) {
     "CREATE INDEX IF NOT EXISTS seen_at ON seen (at)",
     "CREATE TABLE IF NOT EXISTS leads (phone TEXT PRIMARY KEY, nombre_wa TEXT, etapa TEXT NOT NULL, tipo TEXT, servicio TEXT, empresa TEXT, presupuesto TEXT, fecha TEXT, pidio_persona INTEGER NOT NULL DEFAULT 0, creado_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS estado (clave TEXT PRIMARY KEY, valor TEXT NOT NULL, at INTEGER NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS pruebas (phone TEXT PRIMARY KEY)"
+    "CREATE TABLE IF NOT EXISTS pruebas (phone TEXT PRIMARY KEY)",
+    "CREATE TABLE IF NOT EXISTS citas (phone TEXT PRIMARY KEY, inicio TEXT NOT NULL, meet TEXT, at INTEGER NOT NULL)"
   ].map((s) => env.DB.prepare(s)));
   schemaReady = true;
 }
@@ -347,6 +423,18 @@ async function esPrueba(env, phone) {
   return !!env.DB && !!(await env.DB.prepare("SELECT 1 AS si FROM pruebas WHERE phone = ?").bind(phone).first());
 }
 
+// Solo cuenta si todavía no pasa.
+async function citaPendiente(env, phone) {
+  const inicio = env.DB ? (await env.DB.prepare("SELECT inicio FROM citas WHERE phone = ?").bind(phone).first())?.inicio : mem.citas.get(phone);
+  return inicio && inicio > ahoraMx() ? inicio : null;
+}
+
+async function guardarCita(env, phone, inicio, meet) {
+  if (!env.DB) { mem.citas.set(phone, inicio); return; }
+  await env.DB.prepare("INSERT INTO citas (phone, inicio, meet, at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(phone) DO UPDATE SET inicio = ?2, meet = ?3, at = ?4")
+    .bind(phone, inicio, meet || null, Date.now()).run();
+}
+
 async function saveLead(env, phone, nombre, lead) {
   lead.etapa = await esPrueba(env, phone) ? "Prueba" : etapa(lead);
   if (!env.DB) { mem.leads.set(phone, { ...lead, phone }); return; }
@@ -357,8 +445,8 @@ async function saveLead(env, phone, nombre, lead) {
 }
 
 async function borrarConvo(env, phone) {
-  if (!env.DB) { mem.convos.delete(phone); mem.leads.delete(phone); return; }
-  await env.DB.batch(["convos", "leads"].map((t) => env.DB.prepare(`DELETE FROM ${t} WHERE phone = ?`).bind(phone)));
+  if (!env.DB) { mem.convos.delete(phone); mem.leads.delete(phone); mem.citas.delete(phone); return; }
+  await env.DB.batch(["convos", "leads", "citas"].map((t) => env.DB.prepare(`DELETE FROM ${t} WHERE phone = ?`).bind(phone)));
 }
 
 // Quita la pausa. Devuelve false si ese chat no estaba en pausa.
@@ -424,6 +512,7 @@ async function graph(env, payload) {
   }
 }
 const sendText = (env, to, body) => graph(env, { to, type: "text", text: { body, preview_url: true } });
+const sendGuia = (env, to, filename) => graph(env, { to, type: "document", document: { link: env.GUIA_URL, filename } });
 const markRead = (env, id) => graph(env, { status: "read", message_id: id });
 
 async function validSignature(env, raw, header) {
@@ -455,7 +544,7 @@ const TIPOS = { audio: "un audio", image: "una imagen", video: "un video", docum
 // Las variables de una plantilla no aceptan saltos de línea ni valores vacíos.
 const unaLinea = (s, max = 300) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, max) || "sin dato";
 
-async function avisarEquipo(env, from, nombre, motivo, lead, ultimo) {
+async function avisarEquipo(env, from, nombre, motivo, lead, ultimo, titulo = "Sandro pasó un chat al equipo") {
   const datos = CAMPOS.filter((k) => lead[k]).map((k) => `${k}: ${lead[k]}`).join(" · ");
   if (await esPrueba(env, from)) motivo = `PRUEBA · ${motivo}`;
   const valores = [unaLinea(nombre, 60), `+${telefono(from)}`, motivo, unaLinea(datos || ultimo)];
@@ -466,7 +555,7 @@ async function avisarEquipo(env, from, nombre, motivo, lead, ultimo) {
         { type: "button", sub_type: "quick_reply", index: "0", parameters: [{ type: "payload", payload }] }
       ] } }
     : { type: "interactive", interactive: { type: "button",
-        body: { text: `👤 *Sandro pasó un chat al equipo*\n\nCliente: ${valores[0]}\nTeléfono: ${valores[1]}\nMotivo: ${valores[2]}\nDetalle: ${valores[3]}` },
+        body: { text: `👤 *${titulo}*\n\nCliente: ${valores[0]}\nTeléfono: ${valores[1]}\nMotivo: ${valores[2]}\nDetalle: ${valores[3]}` },
         action: { buttons: [{ type: "reply", reply: { id: payload, title: "Reactivar a Sandro" } }] } } };
   for (const to of equipo(env)) {
     const error = await graph(env, { to, ...mensaje });
@@ -518,7 +607,7 @@ const RE = {
   precio: /\b(cuanto (cuesta|cobran|sale|vale|seria)|precio|precios|costo|costos|cotizacion|cotizar|how much|price|prices|pricing|quote)\b/,
   no_interesa: /\b(no me interesa|no estoy interesad[oa]|ya no gracias|not interested)\b/,
   gracias: /^((ok |va |perfecto )?(muchas |mil )?(gracias|thanks|thank you)|ok|okay|va|vale|listo|perfecto|great|perfect)$/,
-  persona: /\b(anticipo|factura|contrato|transferencia|pague|comprobante|queja|llamada|agendar|agende|ya llene|ya envie|ya lo envie|invoice|contract|payment|schedule a call|call)\b/
+  persona: /\b(nda|confidencialidad|anticipo|factura|contrato|transferencia|pague|comprobante|queja|llamada|agendar|agende|ya llene|ya envie|ya lo envie|invoice|contract|payment|schedule a call|call)\b/
 };
 
 export function idioma(turns) {
@@ -529,38 +618,41 @@ export function idioma(turns) {
   return CAMPOS.some((k) => bot.includes(TEXTOS.en[k])) ? "en" : "es";
 }
 
-export function preguntasFijas(text, turns, lead, form = FORM_DEFAULT) {
+export function preguntasFijas(text, turns, lead, form = FORM_DEFAULT, conGuia = false) {
   const t = norm(text);
   const T = TEXTOS[idioma(turns)];
+  // Si pregunta precios, la guía de paquetes va una sola vez.
+  const guia = conGuia && RE.precio.test(t) && !turns.some((x) => x.guia);
+  const precio = guia ? T.guia : T.precio;
   const anterior = turns.findLast((x) => x.role === "assistant")?.content ?? "";
   const pendiente = CAMPOS.find((k) => !lead[k] && (anterior.includes(TEXTOS.es[k]) || anterior.includes(TEXTOS.en[k])));
   const faltante = (l) => CAMPOS.find((k) => !l[k]);
-  const preguntar = (intro, l = lead) => ({ mensaje: `${intro}\n\n${T[faltante(l)]}`, lead: l });
+  const preguntar = (intro, l = lead) => ({ mensaje: `${intro}\n\n${T[faltante(l)]}`, lead: l, guia });
 
   if (RE.no_interesa.test(t)) return { mensaje: T.no_interesado, lead };
   if (pidePersonaFrase(text)) return { mensaje: T.humano, lead, humano: true };
   if (RE.gracias.test(t)) return pendiente ? preguntar(T.de_nada) : { mensaje: T.de_nada, lead };
-  if (calificado(lead)) return RE.precio.test(t) ? { mensaje: T.cierre(form), lead } : { mensaje: T.humano, lead, humano: true };
+  if (calificado(lead)) return RE.precio.test(t) ? { mensaje: guia ? `${T.guia}\n\n${T.cierre(form)}` : T.cierre(form), lead, guia } : { mensaje: T.humano, lead, humano: true };
   if (!pendiente && RE.persona.test(t)) return { mensaje: T.humano, lead, humano: true };
 
   const l = { ...lead };
   if (!l.servicio && RE.servicio.test(t)) l.servicio = text.slice(0, 300);
-  else if (RE.precio.test(t)) return preguntar(anterior ? T.precio : `${T.saludo}\n\n${T.precio}`);
+  else if (RE.precio.test(t)) return preguntar(anterior ? precio : `${T.saludo}\n\n${precio}`);
   // La presentación va solo en el primer mensaje; después se saluda corto y se repite la pregunta.
   else if (anterior && RE.saludo.test(t)) return preguntar(T.saludo_corto);
   else if (pendiente && /\?\s*$/.test(text)) return anterior.startsWith(T.duda) ? { mensaje: T.humano, lead, humano: true } : preguntar(T.duda);
   else if (pendiente) l[pendiente] = text.slice(0, 300);
 
-  if (calificado(l)) return { mensaje: T.cierre(form), lead: l };
-  const intro = RE.precio.test(t) ? T.precio : T.gracias_dato;
-  return preguntar(anterior ? intro : RE.precio.test(t) ? `${T.saludo}\n\n${T.precio}` : T.saludo, l);
+  if (calificado(l)) return { mensaje: guia ? `${T.guia}\n\n${T.cierre(form)}` : T.cierre(form), lead: l, guia };
+  const intro = RE.precio.test(t) ? precio : T.gracias_dato;
+  return preguntar(anterior ? intro : RE.precio.test(t) ? `${T.saludo}\n\n${precio}` : T.saludo, l);
 }
 
 async function respaldo(env, text, turns, lead) {
   // Respuestas propias de la hoja: solo si el mensaje es exactamente esa palabra y no es una del embudo anterior.
   const embudo = ["primer_contacto", "cotizacion_sin_formulario", "formulario_recibido", "agendar_discovery", "llamada_agendada", "un_ultimo_paso", "no_interesado", "gracias", "soporte"];
   const regla = (await getRules(env)).find((r) => norm(r.keyword) === norm(text) && r.intent && !embudo.includes(r.intent));
-  return regla ? { mensaje: linksVigentes(regla.response, formUrl(env)), lead } : preguntasFijas(text, turns, lead, formUrl(env));
+  return regla ? { mensaje: linksVigentes(regla.response, formUrl(env)), lead } : preguntasFijas(text, turns, lead, formUrl(env), !!env.GUIA_URL);
 }
 
 export async function handleMessage(env, m, nombre) {
@@ -596,13 +688,17 @@ export async function handleMessage(env, m, nombre) {
   }
 
   // Si el cliente manda varios mensajes seguidos, solo contesta el último.
+  // Mientras espera, consulta los horarios libres.
+  const cita = env.AGENDA_URL ? await citaPendiente(env, from) : null;
+  const pideLibres = cita ? null : agenda(env, { accion: "libres" }, 6000);
   await new Promise((r) => setTimeout(r, Number(env.ESPERA_MS ?? 3000)));
   c = await loadConvo(env, from);
   const esUltimo = (x) => x.turns.findLast((t) => t.role === "user")?.id === m.id;
   if (!esUltimo(c) || enPausa(c)) return;
 
   let lead = await loadLead(env, from);
-  let mensaje, humano = false, motivo = "Necesita que lo atienda una persona";
+  const libres = (await pideLibres)?.libres ?? [];
+  let mensaje, humano = false, guia = false, elegida = "", motivo = "Necesita que lo atienda una persona";
   const exacto = pidePersonaExacto(text);
   if (exacto) {
     mensaje = TEXTOS[exacto].humano;
@@ -610,16 +706,19 @@ export async function handleMessage(env, m, nombre) {
     motivo = "Pidió hablar con una persona";
     lead = mezclarLead(lead, { accion: "humano" });
   } else {
-    const r = await claudeReply(env, c.turns, lead);
+    const r = await claudeReply(env, c.turns, lead, { agenda: !!env.AGENDA_URL, libres, cita });
     if (r) {
       mensaje = r.mensaje.trim();
       lead = mezclarLead(lead, r);
       // Con los 4 datos Sandro sigue atento: el cliente todavía elige entre cotización y persona.
       humano = r.accion === "humano" || r.tipo === "proveedor";
+      guia = r.enviar_guia === true && !!env.GUIA_URL;
+      if (libres.length && !humano && calificado(lead)) elegida = String(r.cita ?? "").trim();
     } else {
       const f = await respaldo(env, text, c.turns, lead);
       mensaje = f.mensaje;
       humano = !!f.humano;
+      guia = !!f.guia;
       lead = mezclarLead(f.lead, { accion: f.humano ? "humano" : "seguir" });
     }
   }
@@ -627,14 +726,44 @@ export async function handleMessage(env, m, nombre) {
   if (lead.tipo === "proveedor") motivo = "Es proveedor o busca empleo";
 
   // Mientras Claude pensaba pudo llegar otro mensaje: lo contesta su propio turno.
-  const actual = await loadConvo(env, from);
+  let actual = await loadConvo(env, from);
   if (!esUltimo(actual) || enPausa(actual)) return;
-  actual.turns.push({ role: "assistant", content: mensaje, id: "sandro" });
+
+  let agendada = false;
+  // Otro mensaje pudo haber agendado mientras tanto: nunca se crean dos llamadas.
+  if (elegida && !await citaPendiente(env, from)) {
+    const lang = idioma(c.turns), T = TEXTOS[lang];
+    const r = libres.includes(elegida) ? await agenda(env, {
+      accion: "agendar", inicio: elegida,
+      titulo: `${await esPrueba(env, from) ? "PRUEBA · " : ""}Discovery Call: ${unaLinea(lead.empresa || nombre, 80)}`,
+      descripcion: `Agendó Sandro por WhatsApp.\nCliente: ${unaLinea(nombre, 60)}\nTeléfono: +${telefono(from)}\n${CAMPOS.map((k) => `${k}: ${lead[k]}`).join("\n")}`
+    }, 8000) : { ocupado: true };
+    const otros = libres.filter((x) => x !== elegida);
+    if (r?.ok) {
+      agendada = true;
+      mensaje = `${T.cita_lista(enPalabras(elegida, lang))}\n\n${r.meet ? T.cita_link(r.meet) : T.cita_sin_link}`;
+      lead.pidio_persona = 1;
+      await guardarCita(env, from, elegida, r.meet);
+    } else if (r?.ocupado && otros.length) {
+      mensaje = T.cita_ocupada(enPalabras(masCercano(otros, elegida), lang));
+    } else {
+      mensaje = T.humano;
+      humano = true;
+      motivo = `Quiere una llamada el ${elegida} y la agenda no respondió`;
+      lead.pidio_persona = 1;
+    }
+    // Agendar tarda: se vuelve a leer la conversación para no borrar un mensaje que llegó mientras.
+    actual = await loadConvo(env, from);
+  }
+
+  actual.turns.push({ role: "assistant", content: mensaje, id: "sandro", ...(guia && { guia: true }) });
   if (humano) actual.handoffUntil = pausa();
   await saveConvo(env, from, actual);
   await saveLead(env, from, nombre, lead);
   await sendText(env, from, mensaje);
+  if (guia) await sendGuia(env, from, TEXTOS[idioma(c.turns)].guia_archivo);
   if (humano) await avisarEquipo(env, from, nombre, motivo, lead, text);
+  else if (agendada) await avisarEquipo(env, from, nombre, `Llamada el ${enPalabras(elegida)}`, lead, text, "Sandro agendó una llamada");
 }
 
 export default {
@@ -649,7 +778,7 @@ export default {
         claude: await probarClave(env),
         ultimo_resultado: estado ? { valor: estado.valor, fecha: new Date(estado.at).toISOString() } : null,
         avisos_equipo: { numeros: equipo(env).length, plantilla: !!env.TEAM_TEMPLATE, ultimo: aviso ? { valor: aviso.valor, fecha: new Date(aviso.at).toISOString() } : null },
-        formulario: formUrl(env), sheet: !!env.SHEET_ID, memory: env.DB ? "d1" : "temporal"
+        formulario: formUrl(env), guia: !!env.GUIA_URL, agenda: !!env.AGENDA_URL, sheet: !!env.SHEET_ID, memory: env.DB ? "d1" : "temporal"
       });
     }
     if (url.pathname !== "/webhook") return new Response("Not found", { status: 404 });

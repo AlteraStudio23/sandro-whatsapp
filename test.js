@@ -24,6 +24,9 @@ let sent = [],
   calls = [],
   headers = [],
   hojas = [],
+  docs = [],
+  agenda = null,
+  citas = [],
   claude = () => {
     throw 0;
   },
@@ -33,12 +36,18 @@ globalThis.fetch = async (u, o = {}) => {
   if (u.includes("graph.facebook")) {
     const b = JSON.parse(o.body);
     if (b.type === "text") sent.push(b.text.body);
+    if (b.type === "document") docs.push(b.document);
     if (b.type === "interactive" || b.type === "template") avisos.push(b);
     return new Response("{}");
   }
   if (u.includes("docs.google")) {
     hojas.push(u);
     return typeof csv === "function" ? csv() : new Response(csv);
+  }
+  if (u.includes("script.google")) {
+    const b = JSON.parse(o.body);
+    if (b.accion === "agendar") citas.push(b);
+    return agenda(b);
   }
   if (u.includes("/v1/models")) return new Response("{}", { status: 200 });
   const b = JSON.parse(o.body);
@@ -236,7 +245,7 @@ test("proveedor, audio, firma, health", async () => {
   assert.match(sent.at(-1), /connect you/);
   assert.equal((await W.default.fetch(new Request("https://a/webhook", { method: "POST", body: "{}" }), env, {})).status, 401);
   const h = await (await W.default.fetch(new Request("https://a/health"), env, {})).json();
-  assert.equal(h.version, 3.2);
+  assert.equal(h.version, 3.3);
   assert.equal(h.claude, "clave válida");
   assert.equal(h.memory, "d1");
 });
@@ -631,4 +640,89 @@ test("preguntas fijas: reconoce tienda, prototipo y empaque como servicio", asyn
     await post("SV" + i, t);
     assert.match(sent.at(-1), /¿Cómo se llama tu empresa/, t);
   }
+});
+
+const LLENO = { servicio: "logo", empresa: "Luna", presupuesto: "20 mil", fecha: "marzo" };
+const reply = (o) => ({ mensaje: "ok", accion: "seguir", tipo: "cliente", enviar_guia: false, cita: "", servicio: "", empresa: "", presupuesto: "", fecha: "", ...o });
+const guiaEnv = { ...env, GUIA_URL: "https://ejemplo.test/guia.pdf", MINIMOS: "branding 1 peso" };
+const agEnv = { ...env, AGENDA_URL: "https://script.google.com/x", AGENDA_CLAVE: "c" };
+const LIBRES = ["2099-01-05 10:00", "2099-01-05 16:00", "2099-01-06 10:00"];
+
+test("guía: sale como PDF después del mensaje, y las instrucciones cambian al mandarla", async () => {
+  docs = [];
+  claude = () => reply({ mensaje: "Te mando la guía. ¿Cómo se llama tu marca?", enviar_guia: true, servicio: "logo" });
+  await post("G1", "cuánto cuesta un logo?", {}, W, guiaEnv);
+  assert.deepEqual(docs, [{ link: "https://ejemplo.test/guia.pdf", filename: "Guía de paquetes · Altera Studio.pdf" }]);
+  assert.match(calls.at(-1).system, /mándale la guía de paquetes: pon enviar_guia/);
+  assert.match(calls.at(-1).system, /branding 1 peso/);
+  claude = () => reply();
+  await post("G1", "Luna", {}, W, guiaEnv);
+  assert.equal(docs.length, 1);
+  assert.match(calls.at(-1).system, /Ya le mandaste la guía/);
+});
+
+test("guía: sin GUIA_URL no se manda nada ni se menciona", async () => {
+  docs = [];
+  claude = () => reply({ enviar_guia: true });
+  await post("G2", "precio?");
+  assert.equal(docs.length, 0);
+  assert.doesNotMatch(calls.at(-1).system, /mándale la guía/);
+});
+
+test("guía: con preguntas fijas sale una sola vez", async () => {
+  docs = [];
+  claude = caido;
+  await post("G3", "cuánto cuesta un logo?", {}, W, guiaEnv);
+  assert.match(sent.at(-1), /Te mando nuestra guía/);
+  await post("G3", "pero cuánto cuesta?", {}, W, guiaEnv);
+  assert.match(sent.at(-1), /El costo depende/);
+  assert.equal(docs.length, 1);
+});
+
+test("agenda: crea la llamada, manda el link y no agenda dos veces", async () => {
+  citas = [];
+  agenda = (b) => Response.json(b.accion === "libres" ? { libres: LIBRES } : { ok: true, meet: "https://meet.google.com/abc" });
+  claude = () => reply({ ...LLENO, cita: LIBRES[1] });
+  await post("A1", "el lunes a las 4", {}, W, agEnv);
+  assert.match(calls.at(-1).system, /lunes 5 de enero \(2099-01-05\): 10:00, 16:00/);
+  assert.match(sent.at(-1), /lunes 5 de enero, 4:00.p\.m\.[\s\S]*meet\.google\.com\/abc/);
+  assert.equal(citas.length, 1);
+  assert.equal(citas[0].inicio, LIBRES[1]);
+  assert.equal(citas[0].clave, "c");
+  assert.equal(db.prepare("SELECT etapa FROM leads WHERE phone='A1'").get().etapa, "SQL");
+  await post("A1", "gracias", {}, W, agEnv);
+  assert.equal(citas.length, 1);
+  assert.match(calls.at(-1).system, /ya tiene una agendada/);
+});
+
+test("agenda: sin los 4 datos no agenda", async () => {
+  citas = [];
+  claude = () => reply({ servicio: "logo", cita: LIBRES[0] });
+  await post("A2", "el lunes a las 10", {}, W, agEnv);
+  assert.equal(citas.length, 0);
+});
+
+test("agenda: horario ocupado o inventado ofrece el más cercano", async () => {
+  citas = [];
+  agenda = (b) => Response.json(b.accion === "libres" ? { libres: LIBRES } : { ocupado: true });
+  claude = () => reply({ ...LLENO, cita: LIBRES[2] });
+  await post("A3", "el martes a las 10", {}, W, agEnv);
+  assert.match(sent.at(-1), /no está disponible.*lunes 5 de enero, 4:00/);
+  claude = () => reply({ ...LLENO, cita: "2099-01-05 11:00" });
+  await post("A4", "el lunes a las 11", {}, W, agEnv);
+  assert.match(sent.at(-1), /lunes 5 de enero, 10:00/);
+  assert.equal(citas.length, 1);
+});
+
+test("agenda caída: antes de elegir, sin horarios; al agendar, pasa al equipo", async () => {
+  agenda = () => new Response("x", { status: 500 });
+  claude = () => reply({ ...LLENO, mensaje: "¿Qué día te queda bien?" });
+  await post("A5", "todo listo", {}, W, agEnv);
+  assert.equal(sent.at(-1), "¿Qué día te queda bien?");
+  assert.match(calls.at(-1).system, /no puedes ver los horarios/);
+  agenda = (b) => (b.accion === "libres" ? Response.json({ libres: LIBRES }) : new Response("x", { status: 500 }));
+  claude = () => reply({ ...LLENO, cita: LIBRES[0] });
+  await post("A6", "el lunes a las 10", {}, W, agEnv);
+  assert.match(sent.at(-1), /te contacto con una persona/);
+  assert.ok(db.prepare("SELECT handoff_until h FROM convos WHERE phone='A6'").get().h > Date.now());
 });
