@@ -154,8 +154,14 @@ export const masCercano = (libres, s) => {
   return Number.isNaN(t) ? libres[0] : libres.reduce((a, b) => Math.abs(comoFecha(b) - t) < Math.abs(comoFecha(a) - t) ? b : a, libres[0]);
 };
 
+// Límites contra bromas y bots. Al pasarlos, Sandro deja de agendar y lo ve el equipo.
+const POR_CLIENTE = 2;  // llamadas por teléfono cada 30 días; pendiente, solo una a la vez
+const POR_DIA = 4;      // llamadas de Sandro en un mismo día del calendario
+const NUEVAS_24H = 8;   // llamadas nuevas en total en 24 horas
+// Sin APP_SECRET cualquiera podría inventar mensajes de mil teléfonos: la agenda queda apagada.
+const agendaActiva = (env) => !!(env.AGENDA_URL && env.APP_SECRET);
+
 async function agenda(env, datos, ms) {
-  if (!env.AGENDA_URL) return null;
   try {
     const res = await fetch(env.AGENDA_URL, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ clave: env.AGENDA_CLAVE, ...datos }), signal: AbortSignal.timeout(ms) });
     const r = await res.json();
@@ -223,6 +229,7 @@ Agendar la llamada, solo cuando ya tengas los 4 datos:
 ${porDia(libres)}
 - Si el cliente dice un día y hora que está en la lista, o acepta el que le propusiste, pon ese horario en "cita", con el formato AAAA-MM-DD HH:MM. El sistema agenda y manda la confirmación: tú nunca digas que ya quedó agendada.
 - Si lo que pide no está libre, proponle el horario libre más cercano y espera a que lo acepte.
+- Agenda solo para quien escribe y una sola llamada. Si parece broma, spam o un mensaje automático (datos sin sentido, respuestas que no tienen que ver, pide varios horarios), no agendes ni lo acuses: dile que el equipo revisa su mensaje (accion "humano").
 - Si solo dice el día o "en la tarde", proponle el primer horario libre que cumpla. Si está en otro país, aclara que la hora es del centro de México.
 ` : `
 Agendar la llamada: ahora no puedes ver los horarios. Si el cliente te da un día y hora, dile que el equipo se lo confirma por aquí (accion "humano").
@@ -371,7 +378,7 @@ export function mezclarLead(lead, r) {
 }
 
 // ---------- Base de datos (D1) ----------
-const mem = { convos: new Map(), leads: new Map(), citas: new Map(), seen: new Set(), estado: {} };
+const mem = { convos: new Map(), leads: new Map(), citas: [], seen: new Set(), estado: {} };
 let schemaReady = false;
 async function ensureSchema(env) {
   if (schemaReady || !env.DB) return;
@@ -382,7 +389,7 @@ async function ensureSchema(env) {
     "CREATE TABLE IF NOT EXISTS leads (phone TEXT PRIMARY KEY, nombre_wa TEXT, etapa TEXT NOT NULL, tipo TEXT, servicio TEXT, empresa TEXT, presupuesto TEXT, fecha TEXT, pidio_persona INTEGER NOT NULL DEFAULT 0, creado_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS estado (clave TEXT PRIMARY KEY, valor TEXT NOT NULL, at INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS pruebas (phone TEXT PRIMARY KEY)",
-    "CREATE TABLE IF NOT EXISTS citas (phone TEXT PRIMARY KEY, inicio TEXT NOT NULL, meet TEXT, at INTEGER NOT NULL)"
+    "CREATE TABLE IF NOT EXISTS citas (id INTEGER PRIMARY KEY, phone TEXT NOT NULL, inicio TEXT NOT NULL, prueba INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL)"
   ].map((s) => env.DB.prepare(s)));
   schemaReady = true;
 }
@@ -425,14 +432,41 @@ async function esPrueba(env, phone) {
 
 // Solo cuenta si todavía no pasa.
 async function citaPendiente(env, phone) {
-  const inicio = env.DB ? (await env.DB.prepare("SELECT inicio FROM citas WHERE phone = ?").bind(phone).first())?.inicio : mem.citas.get(phone);
-  return inicio && inicio > ahoraMx() ? inicio : null;
+  const ahora = ahoraMx();
+  if (!env.DB) return mem.citas.find((c) => c.phone === phone && c.inicio > ahora)?.inicio ?? null;
+  return (await env.DB.prepare("SELECT inicio FROM citas WHERE phone = ? AND inicio > ?").bind(phone, ahora).first())?.inicio ?? null;
 }
 
-async function guardarCita(env, phone, inicio, meet) {
-  if (!env.DB) { mem.citas.set(phone, inicio); return; }
-  await env.DB.prepare("INSERT INTO citas (phone, inicio, meet, at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(phone) DO UPDATE SET inicio = ?2, meet = ?3, at = ?4")
-    .bind(phone, inicio, meet || null, Date.now()).run();
+// Quita los horarios que pasan de los límites. Los teléfonos de prueba no tienen límite ni cuentan.
+async function sinAbuso(env, phone, libres) {
+  if (await esPrueba(env, phone)) return libres;
+  const mes = Date.now() - 30 * 86400000, dia = Date.now() - 86400000;
+  const citas = env.DB
+    ? (await env.DB.prepare("SELECT phone, inicio, at FROM citas WHERE prueba = 0 AND (at > ? OR inicio > ?)").bind(mes, ahoraMx()).all()).results
+    : mem.citas;
+  if (citas.filter((c) => c.phone === phone && c.at > mes).length >= POR_CLIENTE || citas.filter((c) => c.at > dia).length >= NUEVAS_24H) {
+    console.error("Agenda: límite alcanzado, lo ve el equipo");
+    return [];
+  }
+  return libres.filter((l) => citas.filter((c) => c.inicio.slice(0, 10) === l.slice(0, 10)).length < POR_DIA);
+}
+
+// Aparta el lugar en una sola operación: un teléfono nunca queda con dos llamadas pendientes.
+async function apartarCita(env, phone, inicio) {
+  const at = Date.now(), ahora = ahoraMx();
+  if (!env.DB) {
+    if (await citaPendiente(env, phone)) return false;
+    mem.citas.push({ phone, inicio, at });
+    return true;
+  }
+  const r = await env.DB.prepare("INSERT INTO citas (phone, inicio, prueba, at) SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS (SELECT 1 FROM citas WHERE phone = ?1 AND inicio > ?5)")
+    .bind(phone, inicio, await esPrueba(env, phone) ? 1 : 0, at, ahora).run();
+  return (r.meta?.changes ?? 0) > 0;
+}
+
+async function soltarCita(env, phone, inicio) {
+  if (!env.DB) { mem.citas = mem.citas.filter((c) => c.phone !== phone || c.inicio !== inicio); return; }
+  await env.DB.prepare("DELETE FROM citas WHERE phone = ? AND inicio = ?").bind(phone, inicio).run();
 }
 
 async function saveLead(env, phone, nombre, lead) {
@@ -445,8 +479,9 @@ async function saveLead(env, phone, nombre, lead) {
 }
 
 async function borrarConvo(env, phone) {
-  if (!env.DB) { mem.convos.delete(phone); mem.leads.delete(phone); mem.citas.delete(phone); return; }
-  await env.DB.batch(["convos", "leads", "citas"].map((t) => env.DB.prepare(`DELETE FROM ${t} WHERE phone = ?`).bind(phone)));
+  if (!env.DB) { mem.convos.delete(phone); mem.leads.delete(phone); return; }
+  // Las llamadas agendadas se conservan, o bastaría reiniciar para agendar sin límite.
+  await env.DB.batch(["convos", "leads", ...(await esPrueba(env, phone) ? ["citas"] : [])].map((t) => env.DB.prepare(`DELETE FROM ${t} WHERE phone = ?`).bind(phone)));
 }
 
 // Quita la pausa. Devuelve false si ese chat no estaba en pausa.
@@ -689,15 +724,16 @@ export async function handleMessage(env, m, nombre) {
 
   // Si el cliente manda varios mensajes seguidos, solo contesta el último.
   // Mientras espera, consulta los horarios libres.
-  const cita = env.AGENDA_URL ? await citaPendiente(env, from) : null;
-  const pideLibres = cita ? null : agenda(env, { accion: "libres" }, 6000);
+  const conAgenda = agendaActiva(env);
+  const cita = conAgenda ? await citaPendiente(env, from) : null;
+  const pideLibres = cita || !conAgenda ? null : agenda(env, { accion: "libres" }, 6000);
   await new Promise((r) => setTimeout(r, Number(env.ESPERA_MS ?? 3000)));
   c = await loadConvo(env, from);
   const esUltimo = (x) => x.turns.findLast((t) => t.role === "user")?.id === m.id;
   if (!esUltimo(c) || enPausa(c)) return;
 
   let lead = await loadLead(env, from);
-  const libres = (await pideLibres)?.libres ?? [];
+  const libres = await sinAbuso(env, from, (await pideLibres)?.libres ?? []);
   let mensaje, humano = false, guia = false, elegida = "", motivo = "Necesita que lo atienda una persona";
   const exacto = pidePersonaExacto(text);
   if (exacto) {
@@ -706,7 +742,7 @@ export async function handleMessage(env, m, nombre) {
     motivo = "Pidió hablar con una persona";
     lead = mezclarLead(lead, { accion: "humano" });
   } else {
-    const r = await claudeReply(env, c.turns, lead, { agenda: !!env.AGENDA_URL, libres, cita });
+    const r = await claudeReply(env, c.turns, lead, { agenda: conAgenda, libres, cita });
     if (r) {
       mensaje = r.mensaje.trim();
       lead = mezclarLead(lead, r);
@@ -731,19 +767,19 @@ export async function handleMessage(env, m, nombre) {
 
   let agendada = false;
   // Otro mensaje pudo haber agendado mientras tanto: nunca se crean dos llamadas.
-  if (elegida && !await citaPendiente(env, from)) {
+  if (elegida && (!libres.includes(elegida) || await apartarCita(env, from, elegida))) {
     const lang = idioma(c.turns), T = TEXTOS[lang];
     const r = libres.includes(elegida) ? await agenda(env, {
       accion: "agendar", inicio: elegida,
       titulo: `${await esPrueba(env, from) ? "PRUEBA · " : ""}Discovery Call: ${unaLinea(lead.empresa || nombre, 80)}`,
       descripcion: `Agendó Sandro por WhatsApp.\nCliente: ${unaLinea(nombre, 60)}\nTeléfono: +${telefono(from)}\n${CAMPOS.map((k) => `${k}: ${lead[k]}`).join("\n")}`
     }, 8000) : { ocupado: true };
+    if (!r?.ok && libres.includes(elegida)) await soltarCita(env, from, elegida);
     const otros = libres.filter((x) => x !== elegida);
     if (r?.ok) {
       agendada = true;
       mensaje = `${T.cita_lista(enPalabras(elegida, lang))}\n\n${r.meet ? T.cita_link(r.meet) : T.cita_sin_link}`;
       lead.pidio_persona = 1;
-      await guardarCita(env, from, elegida, r.meet);
     } else if (r?.ocupado && otros.length) {
       mensaje = T.cita_ocupada(enPalabras(masCercano(otros, elegida), lang));
     } else {
@@ -778,7 +814,7 @@ export default {
         claude: await probarClave(env),
         ultimo_resultado: estado ? { valor: estado.valor, fecha: new Date(estado.at).toISOString() } : null,
         avisos_equipo: { numeros: equipo(env).length, plantilla: !!env.TEAM_TEMPLATE, ultimo: aviso ? { valor: aviso.valor, fecha: new Date(aviso.at).toISOString() } : null },
-        formulario: formUrl(env), guia: !!env.GUIA_URL, agenda: !!env.AGENDA_URL, sheet: !!env.SHEET_ID, memory: env.DB ? "d1" : "temporal"
+        formulario: formUrl(env), guia: !!env.GUIA_URL, agenda: agendaActiva(env) ? "activa" : env.AGENDA_URL ? "apagada: falta APP_SECRET" : "sin configurar", sheet: !!env.SHEET_ID, memory: env.DB ? "d1" : "temporal"
       });
     }
     if (url.pathname !== "/webhook") return new Response("Not found", { status: 404 });

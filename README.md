@@ -32,6 +32,8 @@ Sandro ofrece los horarios libres del calendario y crea la llamada con link de M
 4. En el Worker agrega como *Secret* `AGENDA_URL` (el link) y `AGENDA_CLAVE` (la clave).
 
 Días, horas, duración y anticipación se cambian en `HORARIO`, al inicio de `Codigo.gs`. Lo que esté ocupado en el calendario no se ofrece.
+Contra bromas y bots, Sandro agenda solo con los 4 datos, una llamada pendiente por teléfono y 2 al mes, 4 por día y 8 nuevas cada 24 horas. Al llegar a un límite, el equipo confirma a mano. Los límites están en `src/index.js` (`POR_CLIENTE`, `POR_DIA`, `NUEVAS_24H`).
+Necesita `APP_SECRET`: sin él cualquiera podría mandar mensajes falsos, así que la agenda queda apagada.
 Sin `AGENDA_URL`, Sandro invita a llenar el formulario y pasa al equipo a quien pida una llamada.
 
 ## Avisos al equipo

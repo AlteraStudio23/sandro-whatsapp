@@ -726,3 +726,55 @@ test("agenda caída: antes de elegir, sin horarios; al agendar, pasa al equipo",
   assert.match(sent.at(-1), /te contacto con una persona/);
   assert.ok(db.prepare("SELECT handoff_until h FROM convos WHERE phone='A6'").get().h > Date.now());
 });
+
+test("agenda: un solo lugar por teléfono, y reiniciar no lo libera", async () => {
+  citas = [];
+  agenda = (b) => Response.json(b.accion === "libres" ? { libres: LIBRES } : { ok: true });
+  claude = () => reply({ ...LLENO, cita: LIBRES[0] });
+  await post("B1", "el lunes a las 10", {}, W, agEnv);
+  await post("B1", "reiniciar sandro", {}, W, agEnv);
+  await post("B1", "otra el lunes a las 10", {}, W, agEnv);
+  assert.equal(citas.length, 1);
+  assert.match(calls.at(-1).system, /ya tiene una agendada/);
+});
+
+test("agenda: dos mensajes a la vez no crean dos llamadas", async () => {
+  citas = [];
+  agenda = async (b) => (await new Promise((r) => setTimeout(r, 30)), Response.json(b.accion === "libres" ? { libres: LIBRES } : { ok: true }));
+  claude = () => reply({ ...LLENO, cita: LIBRES[1] });
+  await Promise.all([post("B2", "lunes 4", {}, W, agEnv), new Promise((r) => setTimeout(r, 50)).then(() => post("B2", "lunes 4 pm", {}, W, agEnv))]);
+  assert.equal(citas.length, 1);
+});
+
+test("agenda: límites por cliente, por día y por 24 horas", async () => {
+  const fila = (phone, inicio, at) => db.prepare("INSERT INTO citas (phone, inicio, at) VALUES (?, ?, ?)").run(phone, inicio, at);
+  agenda = (b) => Response.json(b.accion === "libres" ? { libres: LIBRES } : { ok: true });
+  claude = () => reply({ ...LLENO });
+  const sistema = async (tel) => (await post(tel, "hola", {}, W, agEnv), calls.at(-1).system);
+  db.exec("DELETE FROM citas");
+  fila("C1", "2020-01-01 10:00", Date.now()); fila("C1", "2020-01-02 10:00", Date.now());
+  assert.match(await sistema("C1"), /no puedes ver los horarios/);
+  assert.match(await sistema("C2"), /2099-01-05/);
+  db.exec("DELETE FROM citas");
+  for (let i = 0; i < 4; i++) fila("D" + i, "2099-01-05 1" + i + ":00", 1);
+  const s = await sistema("C3");
+  assert.doesNotMatch(s, /\(2099-01-05\)/);
+  assert.match(s, /\(2099-01-06\)/);
+  db.exec("DELETE FROM citas");
+  for (let i = 0; i < 8; i++) fila("E" + i, `2098-01-0${i + 1} 10:00`, Date.now());
+  assert.match(await sistema("C4"), /no puedes ver los horarios/);
+  db.exec("INSERT INTO pruebas VALUES ('C5')");
+  assert.match(await sistema("C5"), /2099-01-05/);
+  db.exec("DELETE FROM citas");
+});
+
+test("agenda: apagada sin APP_SECRET, y un horario que falla se libera", async () => {
+  citas = [];
+  claude = () => reply({ ...LLENO, cita: LIBRES[0] });
+  await W.handleMessage({ ...agEnv, APP_SECRET: "" }, { id: "sinfirma", from: "F1", type: "text", text: { body: "lunes 10" } }, "N");
+  assert.equal(citas.length, 0);
+  assert.doesNotMatch(calls.at(-1).system, /Horarios libres/);
+  agenda = (b) => Response.json(b.accion === "libres" ? { libres: LIBRES } : { ocupado: true });
+  await post("F2", "lunes 10", {}, W, agEnv);
+  assert.equal(db.prepare("SELECT count(*) n FROM citas").get().n, 0);
+});
