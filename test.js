@@ -20,6 +20,8 @@ const DB = {
 // D1/SQLite: parámetros ?1 repetidos
 let sent = [],
   calls = [],
+  headers = [],
+  hojas = [],
   claude = () => {
     throw 0;
   },
@@ -31,10 +33,14 @@ globalThis.fetch = async (u, o = {}) => {
     if (b.type === "text") sent.push(b.text.body);
     return new Response("{}");
   }
-  if (u.includes("docs.google")) return new Response(csv);
+  if (u.includes("docs.google")) {
+    hojas.push(u);
+    return typeof csv === "function" ? csv() : new Response(csv);
+  }
   if (u.includes("/v1/models")) return new Response("{}", { status: 200 });
   const b = JSON.parse(o.body);
   calls.push(b);
+  headers.push(o.headers);
   if (b.messages[0].role !== "user") return new Response('{"error":{"message":"first must be user"}}', { status: 400 });
   const r = claude(b);
   if (r instanceof Response) return r;
@@ -59,7 +65,7 @@ const env = {
 csv =
   '"KEYWORD","RESPONSE_ES","INTENT","PRIORITY","STATUS","TYPE"\n"hola","Hola, wealtera.com/quote","primer_contacto","3","ON","auto"\n"llamada","Agenda https://calendar.app.google/abc","agendar","2","ON","auto"\n';
 let n = 0;
-const post = async (from, text, extra = {}) => {
+const post = async (from, text, extra = {}, w = W, e = env) => {
   const m = { id: "m" + ++n, from, type: "text", text: { body: text }, ...extra };
   const raw = JSON.stringify({
     entry: [
@@ -67,13 +73,13 @@ const post = async (from, text, extra = {}) => {
     ],
   });
   let p;
-  const r = await W.default.fetch(
+  const r = await w.default.fetch(
     new Request("https://a/webhook", {
       method: "POST",
       body: raw,
       headers: { "x-hub-signature-256": "sha256=" + createHmac("sha256", "s").update(raw).digest("hex") },
     }),
-    env,
+    e,
     { waitUntil: (x) => (p = x) },
   );
   assert.equal(r.status, 200);
@@ -221,4 +227,250 @@ test("historial v2 ignorado y reinicio", async () => {
   await post("A", "hola");
   assert.equal(sent.at(-1), "nuevo");
   assert(lead("B"));
+});
+
+// ---------- La bienvenida sale una sola vez ----------
+const caido = () => new Response('{"error":{"message":"overloaded"}}', { status: 529 });
+const estado = () => db.prepare("select valor from estado").get().valor;
+
+test("un saludo a media conversación no repite la bienvenida", async () => {
+  claude = caido;
+  await post("P", "hola");
+  assert.match(sent.at(-1), /Soy Sandro/);
+  for (const saludo of ["hola", "Buenas tardes", "info"]) {
+    await post("P", saludo);
+    assert.doesNotMatch(sent.at(-1), /Soy Sandro/, saludo);
+    assert.match(sent.at(-1), /¡Hola![\s\S]*¿Qué necesitas/, saludo);
+  }
+  await post("P", "branding");
+  await post("P", "hola");
+  assert.doesNotMatch(sent.at(-1), /Soy Sandro/);
+  assert.match(sent.at(-1), /¿Cómo se llama tu empresa/);
+  assert.equal(lead("P").empresa, null, "el saludo no se guarda como respuesta");
+});
+
+test("un saludo después de un mensaje de Claude tampoco repite la bienvenida", async () => {
+  claude = () => R("Cuéntame de tu marca", { servicio: "web" });
+  await post("Q", "necesito una web");
+  claude = caido;
+  await post("Q", "hola");
+  assert.match(sent.at(-1), /^¡Hola![\s\S]*¿Cómo se llama tu empresa/);
+  assert.doesNotMatch(sent.at(-1), /Soy Sandro/);
+});
+
+test("in English, a mid-conversation greeting does not resend the welcome", async () => {
+  claude = caido;
+  await post("R", "hello");
+  assert.match(sent.at(-1), /I'm Sandro/);
+  await post("R", "hello");
+  assert.match(sent.at(-1), /^Hi![\s\S]*What do you need/);
+  assert.doesNotMatch(sent.at(-1), /I'm Sandro/);
+});
+
+test("'proyecto' a media conversación no manda la bienvenida de la hoja", async () => {
+  csv = '"KEYWORD","RESPONSE_ES","INTENT","PRIORITY","STATUS","TYPE"\n"proyecto","BIENVENIDA DE LA HOJA","primer_contacto","3","ON","auto"\n';
+  const w = await import("./src/index.js?proyecto");
+  claude = caido;
+  hojas = [];
+  await post("S", "hola", {}, w);
+  await post("S", "proyecto", {}, w);
+  assert.equal(hojas.length, 1, "sí leyó la hoja");
+  assert.doesNotMatch(sent.at(-1), /BIENVENIDA|Soy Sandro/);
+  assert.match(sent.at(-1), /¿Cómo se llama tu empresa/);
+});
+
+// ---------- Respuestas con Claude ----------
+test("petición a Claude: modelo, clave, formato y datos del lead", async () => {
+  claude = () => R("¿Cómo se llama tu marca?", { servicio: "branding" });
+  await post("CA", "quiero branding");
+  await post("CA", "es para una cafetería");
+  const b = calls.at(-1);
+  assert.equal(b.model, "claude-haiku-5-5");
+  assert.equal(headers.at(-1)["x-api-key"], "k");
+  assert.equal(b.output_config.format.type, "json_schema");
+  assert.match(b.system, /- servicio: branding\n- empresa: falta/);
+  assert.deepEqual(b.messages, [
+    { role: "user", content: "quiero branding" },
+    { role: "assistant", content: "¿Cómo se llama tu marca?" },
+    { role: "user", content: "es para una cafetería" },
+  ]);
+  assert.equal(estado(), "ok");
+  await post("CA", "sigo aquí", {}, W, { ...env, ANTHROPIC_MODEL: "otro-modelo", FORM_URL: "altera.mx/form" });
+  assert.equal(calls.at(-1).model, "otro-modelo");
+  assert.match(calls.at(-1).system, /altera\.mx\/form/);
+});
+
+test("un campo vacío de Claude no borra lo que ya se sabía", async () => {
+  claude = () => R("¿Presupuesto?", { servicio: "web", empresa: "Lumen" });
+  await post("CB", "web para Lumen");
+  claude = () => R("Claro", {});
+  await post("CB", "déjame pensarlo");
+  assert.deepEqual([lead("CB").servicio, lead("CB").empresa, lead("CB").etapa], ["web", "Lumen", "Lead"]);
+});
+
+test("Claude pasa a una persona: Sandro se calla y vuelve al terminar la pausa", async () => {
+  claude = () => R("Te contacto con el equipo", { accion: "humano" });
+  await post("CC", "quiero agendar una llamada");
+  assert.equal(sent.at(-1), "Te contacto con el equipo");
+  assert.equal(lead("CC").pidio_persona, 1);
+  k = sent.length;
+  await post("CC", "¿sigues ahí?");
+  assert.equal(sent.length, k, "en pausa no contesta");
+  db.prepare("update convos set handoff_until=1 where phone=?").run("CC");
+  claude = () => R("Aquí sigo");
+  await post("CC", "hola");
+  assert.equal(sent.at(-1), "Aquí sigo");
+});
+
+test("los 4 datos y pedir persona dan SQL", async () => {
+  claude = () => R("Listo", { accion: "humano", servicio: "web", empresa: "Lumen", presupuesto: "por definir", fecha: "sin fecha" });
+  await post("CD", "web para Lumen, quiero una llamada");
+  assert.equal(lead("CD").etapa, "SQL");
+});
+
+test("'cerrar' se despide sin poner pausa", async () => {
+  claude = () => R("¡Gracias por escribir!", { accion: "cerrar" });
+  await post("CE", "ya no lo necesito");
+  assert.equal(sent.at(-1), "¡Gracias por escribir!");
+  assert.equal(db.prepare("select handoff_until h from convos where phone=?").get("CE").h, 0);
+});
+
+const crudo = (text, stop_reason = "end_turn") => () => Response.json({ stop_reason, content: [{ type: "text", text }] });
+for (const [nombre, falla, esperado] of [
+  ["error de la API", caido, /529 overloaded/],
+  ["sin conexión", () => { throw new Error("sin red"); }, /sin red/],
+  ["respuesta cortada", crudo("{}", "max_tokens"), /respuesta incompleta: max_tokens/],
+  ["rechazo", crudo("", "refusal"), /respuesta incompleta: refusal/],
+  ["JSON inválido", crudo("no soy json"), /JSON/],
+  ["mensaje vacío", () => R("  "), /mensaje vacío/],
+]) {
+  test(`Claude falla (${nombre}): sigue con preguntas fijas y guarda el motivo`, async () => {
+    claude = falla;
+    const de = "X-" + nombre;
+    k = sent.length;
+    await post(de, "necesito branding");
+    assert.equal(sent.length, k + 1);
+    assert.match(sent.at(-1), /¿Cómo se llama tu empresa/);
+    assert.equal(lead(de).servicio, "necesito branding");
+    assert.match(estado(), esperado);
+  });
+}
+
+test("sin ANTHROPIC_API_KEY no se llama a Claude", async () => {
+  k = calls.length;
+  await post("CF", "necesito branding", {}, W, { ...env, ANTHROPIC_API_KEY: undefined });
+  assert.equal(calls.length, k);
+  assert.match(sent.at(-1), /¿Cómo se llama tu empresa/);
+});
+
+test("mensajesParaClaude: empieza con el cliente y junta mensajes seguidos", () => {
+  const t = (role, content) => ({ role, content, id: "x" });
+  assert.deepEqual(W.mensajesParaClaude([t("assistant", "a"), t("user", "b"), t("user", "c"), t("assistant", "d")]), [
+    { role: "user", content: "b\nc" },
+    { role: "assistant", content: "d" },
+  ]);
+});
+
+test("mensajeSeguro: solo montos que dijo el cliente y el link del formulario", () => {
+  const dijo = [{ role: "user", content: "tengo $30,000" }];
+  const ok = (m) => W.mensajeSeguro(m, dijo, "wealtera.com/quote");
+  assert(ok("Entendí $30,000. ¿Para cuándo?"));
+  assert(ok("Llena https://www.wealtera.com/quote."));
+  assert(!ok("Cuesta $45,000"));
+  assert(!ok("Son 500 dólares"));
+  assert(!ok("Te doy 15% de descuento"));
+  assert(!ok("Agenda en https://calendar.app.google/abc"));
+  assert(!ok("Mira wealtera.com/otra"));
+});
+
+// ---------- Configuración desde la hoja ----------
+// Cada import con ?nombre es un Worker recién arrancado, con la caché de la hoja vacía.
+const HOJA = (...filas) => ['"KEYWORD","RESPONSE_ES","RESPONSE_EN","INTENT","PRIORITY","STATUS","STAGE","TYPE"', ...filas].join("\n");
+const nuevo = (nombre) => import(`./src/index.js?${nombre}`);
+
+test("hoja: comillas, comas y saltos de línea dentro de una celda", () => {
+  const [r] = W.rulesFromCSV(HOJA('"horario","Abrimos ""lunes"",\nde 9 a 6","","info","2","ON","todas","auto"'));
+  assert.deepEqual(r, { keyword: "horario", response: 'Abrimos "lunes",\nde 9 a 6', intent: "info", priority: 2 });
+  assert.deepEqual(W.parseCSV("a,b\r\nc,d"), [["a", "b"], ["c", "d"]]);
+});
+
+test("hoja: ignora filas apagadas, manuales o incompletas", () => {
+  const reglas = W.rulesFromCSV(
+    HOJA(
+      '"si","r","","x","","on","","AUTO"',
+      '"apagada","r","","x","1","OFF","","auto"',
+      '"manual","r","","x","1","ON","","manual"',
+      '"","r","","x","1","ON","","auto"',
+      '"vacia","","","x","1","ON","","auto"',
+    ),
+  );
+  assert.deepEqual(reglas.map((r) => [r.keyword, r.priority]), [["si", 9]]);
+});
+
+test("hoja: respuesta propia, sin importar acentos ni mayúsculas, con el link vigente", async () => {
+  claude = caido;
+  csv = HOJA('"Ubicación","Estamos en Querétaro: https://wealtera.com/es/quote","","ubicacion","1","ON","","auto"');
+  const w = await nuevo("propia");
+  hojas = [];
+  await post("HA", "UBICACION", {}, w, { ...env, SHEET_NAME: "Hoja 2", FORM_URL: "altera.mx/form" });
+  assert.equal(sent.at(-1), "Estamos en Querétaro: altera.mx/form");
+  assert.match(hojas[0], /\/d\/z\/gviz\/tq\?tqx=out:csv&sheet=Hoja%202$/);
+  await post("HA", "¿cuál es su ubicación?", {}, w);
+  assert.doesNotMatch(sent.at(-1), /Querétaro/, "solo si el mensaje es exactamente la palabra");
+});
+
+test("hoja: no se consulta si Claude responde", async () => {
+  claude = () => R("Soy Claude");
+  const w = await nuevo("claude");
+  hojas = [];
+  await post("HB", "ubicacion", {}, w);
+  assert.equal(sent.at(-1), "Soy Claude");
+  assert.equal(hojas.length, 0);
+});
+
+test("hoja: se guarda 5 minutos y, si después falla, usa la última copia", async (t) => {
+  claude = caido;
+  csv = HOJA('"horario","De 9 a 6","","info","1","ON","","auto"');
+  const w = await nuevo("cache");
+  hojas = [];
+  await post("HC", "horario", {}, w);
+  await post("HC", "horario", {}, w);
+  assert.equal(hojas.length, 1);
+  const real = Date.now;
+  t.mock.method(Date, "now", () => real() + 6 * 60000);
+  csv = () => new Response("", { status: 500 });
+  await post("HC", "horario", {}, w);
+  assert.equal(hojas.length, 2);
+  assert.equal(sent.at(-1), "De 9 a 6");
+});
+
+test("hoja caída o vacía desde el arranque: Sandro contesta igual", async () => {
+  claude = caido;
+  for (const [i, malo] of [() => new Response("", { status: 404 }), HOJA(), () => { throw new Error("sin red"); }].entries()) {
+    csv = malo;
+    await post("HD" + i, "hola", {}, await nuevo("caida" + i));
+    assert.match(sent.at(-1), /Soy Sandro/);
+  }
+});
+
+test("mensajeSeguro: compara cantidades completas, no pedazos", () => {
+  const ok = (cliente, bot) => W.mensajeSeguro(bot, [{ role: "user", content: cliente }], "wealtera.com/quote");
+  for (const [cliente, bot] of [
+    ["tengo $30,000", "Cuesta $3,000"],
+    ["tengo $30,000", "Cuesta $30"],
+    ["tengo $30,000", "Son 300 pesos"],
+    ["tengo 30 mil", "Cuesta $30 mil 000, o sea $300,000"],
+    ["tengo 5", "Cuesta $5 mil"],
+    ["somos 3, tel 4421375140", "Cuesta $1,375"],
+  ]) assert(!ok(cliente, bot), `debe bloquear: ${cliente} → ${bot}`);
+  for (const [cliente, bot] of [
+    ["tengo $30,000", "Entendí $30,000.00 MXN."],
+    ["30000", "Entendí 30 mil"],
+    ["30 mil", "Entendí $30,000"],
+    ["30k", "Entendí $30 mil"],
+    ["30 000 pesos", "Entendí $30,000"],
+    ["entre 30 y 50 mil", "Entendí de $30,000 a $50,000"],
+    ["30-50k", "Entendí de 30 a 50 mil"],
+    ["2 millones", "Entendí $2,000,000"],
+  ]) assert(ok(cliente, bot), `debe permitir: ${cliente} → ${bot}`);
 });

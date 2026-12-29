@@ -16,6 +16,7 @@ const formUrl = (env) => env.FORM_URL || FORM_DEFAULT;
 const TEXTOS = {
   es: {
     saludo: `¡Hola! 🤍 Soy Sandro, el asistente de Altera Studio. Hacemos *Branding, Diseño Web y Diseño de Producto*. Te hago unas preguntas cortas para entender tu proyecto; si prefieres hablar con alguien del equipo, escribe "persona".`,
+    saludo_corto: `¡Hola! 🤍`,
     servicio: `¿Qué necesitas: branding, página web, diseño de producto u otra cosa?`,
     empresa: `¿Cómo se llama tu empresa, marca o proyecto?`,
     presupuesto: `¿Qué presupuesto tienes pensado? Si todavía no lo sabes, escribe "por definir".`,
@@ -31,6 +32,7 @@ const TEXTOS = {
   },
   en: {
     saludo: `Hi! 🤍 I'm Sandro, Altera Studio's assistant. We do *Branding, Web Design and Product Design*. I'll ask you a few short questions about your project; if you'd rather talk to someone on the team, type "person".`,
+    saludo_corto: `Hi! 🤍`,
     servicio: `What do you need: branding, a website, product design or something else?`,
     empresa: `What's the name of your company, brand or project?`,
     presupuesto: `What budget do you have in mind? If you don't know yet, just type "not sure".`,
@@ -179,11 +181,23 @@ export function mensajesParaClaude(turns) {
   return out;
 }
 
+// Cantidades por su valor: "30 mil", "30k", "30 000" y "$30,000.00" son 30000; "30 a 50 mil" son 30000 y 50000.
+const NUM = String.raw`(?:\d{1,3}(?: \d{3})+(?!\d)|\d[\d,.]*)`;
+const MULT = String.raw`(?:k|mil|mill[oó]n(?:es)?)(?![a-záéíóúñ])`;
+const RANGO = new RegExp(String.raw`(${NUM})(\s*(?:-|–|a|y|o|to|and)\s*\$?\s?${NUM}\s?(${MULT}))`, "gi");
+const CANTIDAD = new RegExp(String.raw`${NUM}(?:\s?${MULT})?`, "gi");
+const MONTO = new RegExp(String.raw`\$\s?${NUM}(?:\s?${MULT})?|${NUM}\s?(?:${MULT}|(?:mxn|usd|pesos|d[oó]lares|dollars|%)(?![a-záéíóúñ]))`, "gi");
+const abrirRangos = (s) => s.replace(RANGO, "$1 $3$2");
+function valor(s) {
+  const n = parseFloat(s.replace(/[^\d.,]/g, "").replace(/[.,](?=\d{3}(?!\d))/g, "").replace(",", "."));
+  const mult = /mill/i.test(s) ? 1e6 : /k|mil/i.test(s) ? 1000 : 1;
+  return Math.round(n * mult * 100) / 100;
+}
+
 // Última barrera: ni montos que el cliente no haya dicho, ni links ajenos.
 export function mensajeSeguro(msg, turns, form) {
-  const dicho = turns.filter((t) => t.role === "user").map((t) => t.content).join(" ").replace(/[,.\s]/g, "");
-  const montos = msg.match(/\$\s?\d[\d,.]*|\d[\d,.]*\s?(?:k|mil|mxn|usd|pesos|d[oó]lares|dollars|%)(?![a-záéíóúñ])/gi) ?? [];
-  if (montos.some((m) => !dicho.includes(m.replace(/\D/g, "")))) return false;
+  const dichas = turns.filter((t) => t.role === "user").flatMap((t) => abrirRangos(t.content).match(CANTIDAD) ?? []).map(valor);
+  if ((abrirRangos(msg).match(MONTO) ?? []).some((m) => !dichas.includes(valor(m)))) return false;
   const links = msg.match(/(?:https?:\/\/|www\.)\S+|\b[a-z0-9-]+\.(?:com|mx|app|net|io)\S*/gi) ?? [];
   const limpio = (s) => s.toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/[).,;:!?*_"']+$/, "");
   return links.every((l) => limpio(l) === limpio(form));
@@ -418,7 +432,8 @@ export function preguntasFijas(text, turns, lead) {
   const l = { ...lead };
   if (!l.servicio && RE.servicio.test(t)) l.servicio = text.slice(0, 300);
   else if (RE.precio.test(t)) return preguntar(anterior ? T.precio : `${T.saludo}\n\n${T.precio}`);
-  else if (pendiente && RE.saludo.test(t)) return preguntar(T.saludo);
+  // La presentación va solo en el primer mensaje; después se saluda corto y se repite la pregunta.
+  else if (anterior && RE.saludo.test(t)) return preguntar(T.saludo_corto);
   else if (pendiente && /\?\s*$/.test(text)) return anterior.startsWith(T.duda) ? { mensaje: T.humano, lead, humano: true } : preguntar(T.duda);
   else if (pendiente) l[pendiente] = text.slice(0, 300);
 
