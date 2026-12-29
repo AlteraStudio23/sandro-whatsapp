@@ -207,22 +207,6 @@ test("proveedor, audio, firma, health", async () => {
   assert.equal(h.memory, "d1");
 });
 
-test("historial v2 ignorado y reinicio", async () => {
-  db.prepare("insert into convos values(?,?,0,0)").run("K", JSON.stringify([{ role: "user", content: "Lumen 30000 enero" }]));
-  claude = (b) => {
-    assert(!JSON.stringify(b.messages).includes("Lumen"));
-    return R("hey");
-  };
-  await post("K", "hola");
-  assert.equal(sent.at(-1), "hey");
-  await post("A", "Reiniciar Sandro");
-  assert.equal(lead("A"), undefined);
-  claude = () => R("nuevo");
-  await post("A", "hola");
-  assert.equal(sent.at(-1), "nuevo");
-  assert(lead("B"));
-});
-
 const webhook = (e, headers = {}, raw = "{}") =>
   W.default.fetch(new Request("https://a/webhook", { method: "POST", headers, body: raw }), e, { waitUntil() {} });
 const firma = (secreto, raw = "{}") => ({ "x-hub-signature-256": "sha256=" + createHmac("sha256", secreto).update(raw).digest("hex") });
@@ -242,4 +226,20 @@ test("con APP_SECRET solo acepta la firma correcta", async () => {
   assert.equal((await webhook(env)).status, 401);
   assert.equal((await webhook(env, firma("otra"))).status, 401);
   assert.equal((await webhook(env, firma("s", "otro cuerpo"))).status, 401);
+});
+
+test("historial v2 ignorado y reinicio", async () => {
+  db.prepare("insert into convos values(?,?,0,0)").run("K", JSON.stringify([{ role: "user", content: "Lumen 30000 enero" }]));
+  claude = (b) => {
+    assert(!JSON.stringify(b.messages).includes("Lumen"));
+    return R("hey");
+  };
+  await post("K", "hola");
+  assert.equal(sent.at(-1), "hey");
+  await post("A", "Reiniciar Sandro");
+  assert.equal(lead("A"), undefined);
+  claude = () => R("nuevo");
+  await post("A", "hola");
+  assert.equal(sent.at(-1), "nuevo");
+  assert(lead("B"));
 });

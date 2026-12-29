@@ -3,8 +3,8 @@ main = "src/index.js"
 compatibility_date = "2026-11-01"
 workers_dev = true
 keep_vars = true
-# Las vistas previas de cada pull request exigen este bloque. Vacío a propósito: sin secretos ni la base de producción.
-previews = { }
+# Cloudflare lo exige para compilar las ramas. Vacío a propósito: las vistas previas no usan la base ni los datos de producción.
+previews = {}
 
 [observability]
 enabled = true
