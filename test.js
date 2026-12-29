@@ -118,6 +118,24 @@ test("conversación larga: v2 fallaba", async () => {
   assert(sent.slice(3).every((x) => x === "ok"));
 });
 
+test("teléfono de prueba: contesta igual, pero no cuenta como posible cliente", async () => {
+  db.prepare("insert into pruebas values(?)").run("T");
+  claude = () => R("¿Cómo se llama tu marca?", { servicio: "branding" });
+  await post("T", "quiero branding");
+  assert.equal(sent.at(-1), "¿Cómo se llama tu marca?");
+  assert.equal(lead("T").etapa, "Prueba");
+  claude = () => R("Gracias, el equipo te escribe.", { empresa: "Lumen", presupuesto: "por definir", fecha: "enero" });
+  await post("T", "Lumen, por definir, enero");
+  assert.equal(lead("T").etapa, "Prueba");
+  await post("T", "reiniciar sandro");
+  assert.equal(lead("T"), undefined);
+  claude = () => R("hola", { servicio: "web" });
+  await post("T", "quiero una web");
+  assert.equal(lead("T").etapa, "Prueba", "la marca sobrevive al reinicio");
+  await post("U", "quiero una web");
+  assert.equal(lead("U").etapa, "Lead", "los demás siguen igual");
+});
+
 test("persona", async () => {
   await post("C", "Persona");
   assert.match(sent.at(-1), /persona del equipo/);
@@ -221,22 +239,4 @@ test("historial v2 ignorado y reinicio", async () => {
   await post("A", "hola");
   assert.equal(sent.at(-1), "nuevo");
   assert(lead("B"));
-});
-
-test("teléfono de prueba: contesta igual, pero no cuenta como posible cliente", async () => {
-  db.prepare("insert into pruebas values(?)").run("T");
-  claude = () => R("¿Cómo se llama tu marca?", { servicio: "branding" });
-  await post("T", "quiero branding");
-  assert.equal(sent.at(-1), "¿Cómo se llama tu marca?");
-  assert.equal(lead("T").etapa, "Prueba");
-  claude = () => R("Gracias, el equipo te escribe.", { empresa: "Lumen", presupuesto: "por definir", fecha: "enero" });
-  await post("T", "Lumen, por definir, enero");
-  assert.equal(lead("T").etapa, "Prueba");
-  await post("T", "reiniciar sandro");
-  assert.equal(lead("T"), undefined);
-  claude = () => R("hola", { servicio: "web" });
-  await post("T", "quiero una web");
-  assert.equal(lead("T").etapa, "Prueba", "la marca sobrevive al reinicio");
-  await post("U", "quiero una web");
-  assert.equal(lead("U").etapa, "Lead", "los demás siguen igual");
 });
