@@ -575,6 +575,13 @@ test("aviso al equipo y reactivación con el botón", async () => {
   assert.match(sent.at(-1), /no está en pausa/);
 });
 
+test("aviso desde un teléfono de prueba: va marcado", async () => {
+  avisos = [];
+  db.prepare("insert into pruebas values(?)").run("5215550000009");
+  await post("5215550000009", "persona");
+  assert.match(avisos[0].interactive.body.text, /Motivo: PRUEBA · Pidió hablar/);
+});
+
 test("órdenes escritas: pausados y activar", async () => {
   avisos = [];
   await post("5215550000003", "", { type: "audio", text: undefined });

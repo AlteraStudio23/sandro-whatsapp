@@ -446,6 +446,7 @@ const unaLinea = (s, max = 300) => String(s ?? "").replace(/\s+/g, " ").trim().s
 
 async function avisarEquipo(env, from, nombre, motivo, lead, ultimo) {
   const datos = CAMPOS.filter((k) => lead[k]).map((k) => `${k}: ${lead[k]}`).join(" · ");
+  if (await esPrueba(env, from)) motivo = `PRUEBA · ${motivo}`;
   const valores = [unaLinea(nombre, 60), `+${telefono(from)}`, motivo, unaLinea(datos || ultimo)];
   const payload = `reactivar:${from}`;
   const mensaje = env.TEAM_TEMPLATE
