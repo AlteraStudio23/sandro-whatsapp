@@ -789,6 +789,18 @@ test("registro de marca: Sandro sabe que sí se hace", async () => {
   assert.match(lead("IMPI2").servicio, /registran marcas/);
 });
 
+test("ventas: Sandro sabe recomendar y contestar dudas, sin precios ni descuentos en el texto", async () => {
+  claude = () => reply({ mensaje: "¿Qué vendes y en qué etapa está tu marca?" });
+  await post("VENTA1", "quiero algo para mi negocio");
+  const { system } = calls.at(-1);
+  assert.match(system, /Cómo vendes/);
+  for (const duda of ["Está caro", "Lo voy a pensar", "Otro me cobra menos", "Ya tengo diseñador", "Ahorita no"]) assert.ok(system.includes(duda), duda);
+  const ventas = system.slice(system.indexOf("Cómo vendes (eres"), system.indexOf("Límites (mandan"));
+  assert.ok(ventas.length > 500);
+  assert.doesNotMatch(ventas, /\$|MXN|USD|\d+ ?%/, "sin montos: el repo es público");
+  assert.match(system, /nunca ofrezcas bajar el precio/);
+});
+
 test("naming: Sandro sabe que se hace y que tiene costo extra al branding", async () => {
   const dice = "Sí, hacemos naming. Tiene un costo extra al branding porque revisamos la disponibilidad ante el IMPI. ¿Cuánto piensas invertir?";
   claude = () => reply({ mensaje: dice });
